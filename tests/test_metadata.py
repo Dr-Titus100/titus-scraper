@@ -14,6 +14,16 @@ class MetadataTest(unittest.TestCase):
         self.assertRegex(head, r"(?m)^name: *titus-scraper *$")
         self.assertRegex(head, r"(?m)^description: *\S")
 
+    def test_frontmatter_fits_the_agent_skills_limits(self):
+        # The open Agent Skills format, used by Claude, ChatGPT and Codex, allows a name of up to 64 characters
+        # and a description of up to 1,024. Longer ones can be rejected on upload.
+        head = (SKILL / "SKILL.md").read_text(encoding="utf-8").split("---")[1]
+        name = re.search(r"(?m)^name: *(.+?) *$", head).group(1)
+        desc = re.search(r"(?m)^description: *(.+?) *$", head).group(1)
+        self.assertLessEqual(len(name), 64)
+        self.assertLessEqual(len(desc), 1024, f"description is {len(desc)} characters")
+        self.assertRegex(name, r"^[a-z0-9]+(-[a-z0-9]+)*$")
+
     def test_versions_agree(self):
         script = (SKILL / "scripts" / "titus_scraper.py").read_text(encoding="utf-8")
         version = re.search(r'^VERSION = "([^"]+)"', script, re.M).group(1)

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The SKILL.md description is shorter (1,306 characters down to 902), so it fits the open Agent Skills limit that Claude, ChatGPT and Codex use. A test checks the limit.
+- The README explains how to install the skill in ChatGPT and Codex, as well as Claude and Claude Code.
 - `environment.yml` for conda users, with the same packages as `requirements.txt`. The README explains both ways to install.
 - CI also builds the conda environment and runs the self-test in it.
 - The repository now has the same layout as titus-humanizer: the skill lives in `skills/titus-scraper/` (SKILL.md, scripts and references), `.claude-plugin/` makes the repository a Claude Code plugin marketplace (`/plugin marketplace add Dr-Titus100/titus-scraper`), `tests/` holds metadata checks and runs the self-test, and a release workflow builds `titus-scraper.zip` from the skill folder. The README explains how to install in Claude, Claude Code and on the command line, and CLAUDE.md sets out the rules for working on the repository.
