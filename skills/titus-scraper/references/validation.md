@@ -1,6 +1,6 @@
 # Validation: checking the labels against people
 
-A model's label is a guess. Before a share such as "44% of posts support the movement" goes into the blog, the guess is checked against a few hundred items that two people labelled on their own. The check answers three questions. Do two people agree (is the task clear)? Does the model agree with them (is it good enough)? And what are the shares once the model's mistakes are corrected?
+A model's label is a guess. Before a share such as "44% of posts support the movement" goes into the blog, check the guess against a few hundred items that two people labelled on their own. The check answers three questions. Do two people agree (is the task clear)? Does the model agree with them (is it good enough)? And what are the shares once you correct for the model's mistakes?
 
 The same steps check the query itself: the `relevance` task measures how many collected items are really about the topic.
 
@@ -25,7 +25,7 @@ links or look up the author.
 - none: news with no opinion, questions, off-topic uses, or unclear posts.
 Rules:
 - Quoting an opponent in order to criticise them is favor.
-- Sarcasm: label the meaning, not the surface words.
+- Sarcasm: label the intended meaning, even when the surface words say the opposite.
 - If you can't tell after 15 seconds, choose none.
 
 ## Sentiment (overall tone, not stance)
@@ -45,7 +45,7 @@ Watch for slang, sarcasm, emoji, quotation, headlines, slogans, local varieties 
 python titus_scraper.py sample --data runs/blm --tasks stance,sentiment,relevance --n 300
 ```
 
-The sample is stratified by platform and by the model's label for the first task, so rare labels get checked too. Files in `validation/`:
+`sample` stratifies by platform and by the model's label for the first task, so rare labels get checked too. Files in `validation/`:
 
 - `coder_A.csv` and `coder_B.csv`: the same items in different orders, with empty label columns and no model labels.
 - `key.csv`: item number, post id, model labels and sampling weights. Coders don't open it.
@@ -92,7 +92,7 @@ python titus_scraper.py score --data runs/blm --tasks stance,sentiment,relevance
 | 0.50 to 0.70 | weak | corrected shares with intervals and a plain warning |
 | under 0.50 | don't report | leave the measure out and say why |
 
-Report macro-F1 and per-class precision and recall, not accuracy alone. Accuracy looks good when one label dominates.
+Report macro-F1 and per-class precision and recall alongside accuracy. Accuracy looks good when one label dominates.
 
 **Corrected shares.** For each label the model gives, the gold labels in the sample show what those items really are. For example, 80% of the items the model called "against" are really against and 15% are really favor. Applying those rates to the model's shares on the full data gives corrected shares. This works because the sample was drawn at random within each model label.
 
@@ -100,4 +100,4 @@ Report macro-F1 and per-class precision and recall, not accuracy alone. Accuracy
 
 ## Going further
 
-To train your own classifier on the gold labels, split by time, author or conversation, not at random, so near-identical posts from one author don't land on both sides. Keep a held-out test set that no one looks at until the end. SetFit suits a few hundred labels. A local instruction model can serve as a third coder for comparison, but never in place of the human coders.
+To train your own classifier on the gold labels, split by time, author or conversation. A random split lets near-identical posts from one author land on both sides. Keep a held-out test set that no one looks at until the end. SetFit suits a few hundred labels. A local instruction model can act as a third coder for comparison. It never replaces the human coders.
