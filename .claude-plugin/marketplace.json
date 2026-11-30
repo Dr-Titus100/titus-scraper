@@ -1,0 +1,17 @@
+{
+  "name": "titus-scraper",
+  "description": "A research skill that studies public social posts and world news on a hashtag, topic or account, and writes a news-style report.",
+  "owner": {
+    "name": "Titus Nyarko Nde",
+    "url": "https://github.com/Dr-Titus100"
+  },
+  "plugins": [
+    {
+      "name": "titus-scraper",
+      "source": "./",
+      "description": "Studies a hashtag, topic or public account across public social posts, world news sites and blogs, audits the data, analyses the text and writes a news-style blog post with its key figures in one PDF. Public sources only.",
+      "version": "2.3.1",
+      "category": "research"
+    }
+  ]
+}

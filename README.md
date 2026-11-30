@@ -36,9 +36,35 @@ Sources that need a key or login are skipped when the key is missing, and the ru
 
 ## Install
 
-As a Claude skill: download `titus-scraper.zip` from the [releases page](https://github.com/Dr-Titus100/titus-scraper/releases) and upload it in Claude's skills settings. Then ask Claude, for example, "Use titus-scraper to study #BlackLivesMatter on Bluesky, Mastodon, GDELT and GhanaWeb over the last six months".
+Each release on the [Releases page](https://github.com/Dr-Titus100/titus-scraper/releases) includes `titus-scraper.zip`, which holds the skill folder. Upload it as it is, without unzipping it.
 
-As a command-line tool, install the Python packages with pip or with conda. `requirements.txt` and `environment.yml` list the same packages, so use whichever you already work with.
+### Claude (claude.ai and the desktop app)
+
+1. In Settings, open Capabilities, and turn on Create and edit files ("Code execution and file creation" in older layouts).
+2. Open [Customize > Skills](https://claude.ai/customize/skills), choose "Upload a skill" and select `titus-scraper.zip`.
+3. Turn the skill on in your skills list. Then ask Claude, for example, "Use titus-scraper to study #BlackLivesMatter on Bluesky, Mastodon, GDELT and GhanaWeb over the last six months".
+
+Claude's code sandbox can limit which websites the tool reaches. For a full study, Claude Code or the command line on your own computer works best.
+
+### Claude Code
+
+Add this repository as a plugin marketplace and install the plugin:
+
+```
+/plugin marketplace add Dr-Titus100/titus-scraper
+/plugin install titus-scraper@titus-scraper
+```
+
+You can also copy the skill folder in by hand:
+
+```
+git clone https://github.com/Dr-Titus100/titus-scraper.git
+cp -r titus-scraper/skills/titus-scraper ~/.claude/skills/
+```
+
+### Command line
+
+Clone the repository and install the Python packages with pip or with conda. `requirements.txt` and `environment.yml` list the same packages, so use whichever you already work with.
 
 With pip (Python 3.10 or newer), in a virtual environment:
 
@@ -62,7 +88,7 @@ After a new release, update the environment with `pip install -r requirements.tx
 Then run the self-test:
 
 ```bash
-python scripts/titus_scraper.py selftest --data runs/selftest
+python skills/titus-scraper/scripts/titus_scraper.py selftest --data runs/selftest
 ```
 
 The self-test runs every collector against canned responses and every offline step on synthetic data, and writes a sample PDF. The transformer models, Reddit and video transcription are optional, and both files list them as comments. Uncomment the ones you need and run the install or update command again. Without the transformer models the tool still runs the lexical analysis, VADER sentiment and NMF topics.
@@ -73,43 +99,54 @@ The self-test runs every collector against canned responses and every offline st
 export TITUS_SCRAPER_CONTACT="you@example.org"   # identifies your requests to sites
 Q=(--type hashtag --value BlackLivesMatter --alias "#BLM" --counter "#AllLivesMatter" --exclude "bureau of land management")
 
-python scripts/titus_scraper.py init     "${Q[@]}" --platforms bluesky,mastodon,gdelt,guardian,sitemaps --site ghanaweb.com --data runs/blm
-python scripts/titus_scraper.py collect  "${Q[@]}" --platforms bluesky,mastodon,gdelt,guardian,sitemaps --site ghanaweb.com \
+python skills/titus-scraper/scripts/titus_scraper.py init     "${Q[@]}" --platforms bluesky,mastodon,gdelt,guardian,sitemaps --site ghanaweb.com --data runs/blm
+python skills/titus-scraper/scripts/titus_scraper.py collect  "${Q[@]}" --platforms bluesky,mastodon,gdelt,guardian,sitemaps --site ghanaweb.com \
                                             --since 2026-05-01 --until 2026-11-01 --data runs/blm
-python scripts/titus_scraper.py audit    "${Q[@]}" --since 2026-05-01 --until 2026-11-01 --data runs/blm
-python scripts/titus_scraper.py analyze  "${Q[@]}" --since 2026-05-01 --until 2026-11-01 --stance-target "the Black Lives Matter movement" --data runs/blm
-python scripts/titus_scraper.py digest   --data runs/blm
-python scripts/titus_scraper.py sample   --data runs/blm --tasks stance,sentiment --n 300   # two people label, then:
-python scripts/titus_scraper.py agree    --data runs/blm --tasks stance,sentiment
-python scripts/titus_scraper.py score    --data runs/blm --tasks stance,sentiment
-python scripts/titus_scraper.py report   --data runs/blm --blog runs/blm/outputs/blog.md
+python skills/titus-scraper/scripts/titus_scraper.py audit    "${Q[@]}" --since 2026-05-01 --until 2026-11-01 --data runs/blm
+python skills/titus-scraper/scripts/titus_scraper.py analyze  "${Q[@]}" --since 2026-05-01 --until 2026-11-01 --stance-target "the Black Lives Matter movement" --data runs/blm
+python skills/titus-scraper/scripts/titus_scraper.py digest   --data runs/blm
+python skills/titus-scraper/scripts/titus_scraper.py sample   --data runs/blm --tasks stance,sentiment --n 300   # two people label, then:
+python skills/titus-scraper/scripts/titus_scraper.py agree    --data runs/blm --tasks stance,sentiment
+python skills/titus-scraper/scripts/titus_scraper.py score    --data runs/blm --tasks stance,sentiment
+python skills/titus-scraper/scripts/titus_scraper.py report   --data runs/blm --blog runs/blm/outputs/blog.md
 ```
 
 To compare two topics, run the steps above for each topic in its own folder with the same window and sources, then:
 
 ```bash
-python scripts/titus_scraper.py compare --runs runs/blm runs/maga --labels "Black Lives Matter" "Make America Great Again" --data runs/blm-vs-maga
-python scripts/titus_scraper.py report  --data runs/blm-vs-maga --blog runs/blm-vs-maga/outputs/blog.md
+python skills/titus-scraper/scripts/titus_scraper.py compare --runs runs/blm runs/maga --labels "Black Lives Matter" "Make America Great Again" --data runs/blm-vs-maga
+python skills/titus-scraper/scripts/titus_scraper.py report  --data runs/blm-vs-maga --blog runs/blm-vs-maga/outputs/blog.md
 ```
 
-With Claude, the skill writes `blog.md` itself after reading the material. Without Claude, write it yourself from `reading_packet.md`, `audit.md` and `summary.json`. `SKILL.md` describes the newsroom approach the skill follows.
+With Claude, the skill writes `blog.md` itself after reading the material. Without Claude, write it yourself from `reading_packet.md`, `audit.md` and `summary.json`. [SKILL.md](skills/titus-scraper/SKILL.md) describes the newsroom approach the skill follows.
 
 ## Keys
 
-Set these as environment variables for the sources you use: `BSKY_HANDLE` and `BSKY_APP_PASSWORD`, `YOUTUBE_API_KEY`, `GUARDIAN_API_KEY`, `NYT_API_KEY`, `REDDIT_CLIENT_ID` and `REDDIT_CLIENT_SECRET`, `THREADS_ACCESS_TOKEN`, `IG_USER_ID` and `IG_ACCESS_TOKEN`. Mastodon, GDELT, feeds and sitemaps need none. `python scripts/titus_scraper.py check` shows which sources are ready.
+Set these as environment variables for the sources you use: `BSKY_HANDLE` and `BSKY_APP_PASSWORD`, `YOUTUBE_API_KEY`, `GUARDIAN_API_KEY`, `NYT_API_KEY`, `REDDIT_CLIENT_ID` and `REDDIT_CLIENT_SECRET`, `THREADS_ACCESS_TOKEN`, `IG_USER_ID` and `IG_ACCESS_TOKEN`. Mastodon, GDELT, feeds and sitemaps need none. `python skills/titus-scraper/scripts/titus_scraper.py check` shows which sources are ready.
 
 ## Using it responsibly
 
-Read `references/ethics.md` before publishing. In short: lead with aggregates, name and quote public figures and organisations but not ordinary users, never publish the raw dataset, honour deletion requests with `purge`, and follow each source's terms. Platform rules change often, so check each source's terms before each study and record the check in `sources.csv`.
+Read [references/ethics.md](skills/titus-scraper/references/ethics.md) before publishing. In short: lead with aggregates, name and quote public figures and organisations but not ordinary users, never publish the raw dataset, honour deletion requests with `purge`, and follow each source's terms. Platform rules change often, so check each source's terms before each study and record the check in `sources.csv`.
 
-## Files
+## Repository layout
 
 ```
-SKILL.md                 the skill's instructions for Claude
-scripts/titus_scraper.py the tool, one Python file
-references/              protocol, sources, methods, validation, ethics
-requirements.txt
-LICENSE                  MIT
+titus-scraper/
+├── .claude-plugin/
+│   ├── plugin.json            the plugin manifest for Claude Code
+│   └── marketplace.json       lets /plugin marketplace add install it
+├── skills/titus-scraper/      the skill, and the contents of the release zip
+│   ├── SKILL.md               the skill's instructions for Claude
+│   ├── scripts/
+│   │   └── titus_scraper.py   the tool, one Python file
+│   └── references/            protocol, sources, methods, validation, ethics
+├── tests/                     metadata checks and the offline self-test
+├── .github/workflows/         tests on every push and pull request, and the release zip
+├── requirements.txt           Python packages for pip
+├── environment.yml            the same packages for conda
+├── CHANGELOG.md
+├── CLAUDE.md                  rules for working on this repository
+└── LICENSE                    MIT
 ```
 
 ## Licence

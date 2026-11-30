@@ -1,0 +1,20 @@
+{
+  "name": "titus-scraper",
+  "version": "2.3.1",
+  "description": "Studies a hashtag, topic or public account across public social posts, world news sites and blogs, through official APIs, feeds and sitemaps. Audits the data, runs sentiment, topic, keyness and network analysis with intervals and robustness checks, and writes a news-style blog post with its key figures in one PDF.",
+  "author": {
+    "name": "Titus Nyarko Nde",
+    "url": "https://github.com/Dr-Titus100"
+  },
+  "homepage": "https://github.com/Dr-Titus100/titus-scraper",
+  "repository": "https://github.com/Dr-Titus100/titus-scraper",
+  "license": "MIT",
+  "keywords": [
+    "social-media",
+    "news",
+    "text-analysis",
+    "sentiment",
+    "research",
+    "scraping"
+  ]
+}
