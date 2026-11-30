@@ -1,0 +1,40 @@
+# Conda environment for titus-scraper. It holds the same packages as requirements.txt.
+#   conda env create -f environment.yml
+#   conda activate titus-scraper
+# Keep this file and requirements.txt in step when a package is added or removed.
+name: titus-scraper
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  # Core: collection, cleaning, audit, lexical analysis, NMF topics, validation, PDF
+  - pandas>=2.1
+  - pyarrow>=14
+  - numpy>=1.26
+  - requests>=2.31
+  - networkx>=3.2
+  - matplotlib>=3.8
+  - wordcloud>=1.9
+  - scikit-learn>=1.4
+  - reportlab>=4.0
+  # Optional: better article text from fetch-text
+  - trafilatura>=1.8
+  - pip
+  - pip:
+      # Core: language detection (installed from PyPI)
+      - lingua-language-detector>=2.0
+      # Optional: sentiment without the large models
+      - vaderSentiment>=3.3
+  # Optional: transformer models (sentiment, emotion, stance, BERTopic, entities).
+  # Uncomment these, then run: python -m spacy download en_core_web_sm
+  # - pytorch
+  # - transformers>=4.40
+  # - sentence-transformers>=2.7
+  # - bertopic>=0.16
+  # - spacy>=3.7
+  # Optional: Reddit
+  # - praw>=7.7
+  # Optional: video transcription (English only, with your approval)
+  # - ffmpeg
+  # - pip:
+  #     - faster-whisper>=1.0

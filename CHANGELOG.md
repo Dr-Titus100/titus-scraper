@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `environment.yml` for conda users, with the same packages as `requirements.txt`. The README explains both ways to install.
+- CI also builds the conda environment and runs the self-test in it.
+
 ## 2.3.1 (29 November 2026)
 
 - Part 1 now always shows seven key figures, adding three to the four from 2.3.0: posts over time (`volume`), the word network (`network`) and the tone of coverage by platform (`sentiment`). Each comes with a caption and an explanation built from the data: the busiest periods for volume, the three strongest links for the word network, and the shares per platform with 95% intervals for tone.
