@@ -3964,7 +3964,7 @@ def build_pdf(data_dir, blog_path, out_path, title=None, author="", full=False, 
 
     # ---- part 1, built once as neutral blocks, so every output format carries the same content
     fmt = (fmt or Path(out_path).suffix.lstrip(".") or "pdf").lower()
-    fmt = {"markdown": "md", "htm": "html", "word": "docx"}.get(fmt, fmt)
+    fmt = FORMAT_ALIASES.get(fmt, fmt)
     if fmt not in REPORT_FORMATS:
         raise SystemExit(f"report: unknown format '{fmt}'. Use one of: {', '.join(REPORT_FORMATS)}.")
     title = title or meta.get("title") or f"What people said about {meta.get('label') or meta.get('value', 'this topic')}"
@@ -4100,6 +4100,8 @@ def build_pdf(data_dir, blog_path, out_path, title=None, author="", full=False, 
         return _write_md(cover, p1, out_path)
     if fmt == "html":
         return _write_html(cover, p1, out_path, title, author)
+    if fmt == "tex":
+        return _write_tex(cover, p1, out_path, title, author)
 
     # ---- PDF
     def to_flow(b):
@@ -4138,7 +4140,8 @@ def build_pdf(data_dir, blog_path, out_path, title=None, author="", full=False, 
     return out_path
 
 
-REPORT_FORMATS = ("pdf", "docx", "md", "html")
+REPORT_FORMATS = ("pdf", "docx", "md", "html", "tex")
+FORMAT_ALIASES = {"markdown": "md", "htm": "html", "word": "docx", "latex": "tex"}
 _INLINE = re.compile(r"\*\*(?P<b>.+?)\*\*|(?<!\*)\*(?!\s)(?P<i>.+?)(?<!\s)\*(?!\*)|`(?P<c>.+?)`|\[(?P<lt>.+?)\]\((?P<lu>https?://[^)]+)\)")
 
 
@@ -4262,10 +4265,19 @@ def _write_docx(cover, blocks, out_path: Path, title: str, author: str) -> Path:
     return out_path
 
 
-def _write_md(cover, blocks, out_path: Path) -> Path:
-    """Part 1 as Markdown. Figures are copied into a folder next to the file and linked by relative path."""
+def _copy_figure(src, out_path: Path) -> str:
+    """Copies a figure into <stem>_files/ next to out_path and returns its path relative to out_path."""
     import shutil
     figdir = out_path.with_name(out_path.stem + "_files")
+    figdir.mkdir(parents=True, exist_ok=True)
+    dest = figdir / Path(src).name
+    if Path(src).resolve() != dest.resolve():
+        shutil.copyfile(src, dest)
+    return f"{figdir.name}/{dest.name}"
+
+
+def _write_md(cover, blocks, out_path: Path) -> Path:
+    """Part 1 as Markdown. Figures are copied into a folder next to the file and linked by relative path."""
     lines = []
 
     def put(b):
@@ -4281,12 +4293,9 @@ def _write_md(cover, blocks, out_path: Path) -> Path:
         elif kind == "bullets":
             lines.extend([f"- {x}" for x in b[1]] + [""])
         elif kind == "figure":
-            figdir.mkdir(parents=True, exist_ok=True)
-            dest = figdir / Path(b[1]).name
-            if Path(b[1]).resolve() != dest.resolve():
-                shutil.copyfile(b[1], dest)
+            rel = _copy_figure(b[1], out_path)
             alt = re.sub(r"[\[\]]", "", b[2] or Path(b[1]).stem)
-            lines.extend([f"![{alt}]({figdir.name}/{dest.name})", ""] + ([f"*{b[2]}*", ""] if b[2] else []))
+            lines.extend([f"![{alt}]({rel})", ""] + ([f"*{b[2]}*", ""] if b[2] else []))
         elif kind == "table":
             esc = lambda c: str(c).replace("|", "\\|")
             rows = b[1]
@@ -4358,6 +4367,94 @@ def _write_html(cover, blocks, out_path: Path, title: str, author: str) -> Path:
            f"<meta name=\"author\" content=\"{html.escape(author or 'titus-scraper', quote=True)}\">\n<style>{css}</style>\n</head>\n"
            "<body>\n" + "\n".join(body) + "\n</body>\n</html>\n")
     out_path.write_text(doc, encoding="utf-8")
+    return out_path
+
+
+_TEX_SPECIAL = {"\\": r"\textbackslash{}", "&": r"\&", "%": r"\%", "$": r"\$", "#": r"\#", "_": r"\_",
+                "{": r"\{", "}": r"\}", "~": r"\textasciitilde{}", "^": r"\textasciicircum{}"}
+
+
+def _tex_escape(s: str) -> str:
+    # "--" would print as a dash in LaTeX, so "--full" keeps its two hyphens
+    return "".join(_TEX_SPECIAL.get(c, c) for c in str(s)).replace("--", "-{}-")
+
+
+def _write_tex(cover, blocks, out_path: Path, title: str, author: str) -> Path:
+    """Part 1 as a LaTeX document. Figures are copied into a folder next to the file. It compiles with pdflatex,
+    and with xelatex or lualatex, which also handle text in non-Latin scripts."""
+
+    def inl(s):
+        out = []
+        for part, kind, url in _inline_parts(s):
+            e = _tex_escape(part)
+            if kind == "link":
+                u = (url or "").replace("\\", "/").replace("%", r"\%").replace("#", r"\#").replace("{", "").replace("}", "")
+                out.append(f"\\href{{{u}}}{{{e}}}")
+            else:
+                out.append({"b": f"\\textbf{{{e}}}", "i": f"\\emph{{{e}}}", "code": f"\\texttt{{{e}}}"}.get(kind, e))
+        return "".join(out)
+
+    body = []
+
+    def put(b):
+        kind = b[0]
+        if kind == "cover_title":
+            body.append(f"{{\\LARGE\\bfseries {inl(b[1])}\\par}}\n\\vspace{{1em}}\n")
+        elif kind in ("h1", "h2", "h3"):
+            cmd = {"h1": "section", "h2": "subsection", "h3": "subsubsection"}[kind]
+            body.append(f"\\{cmd}*{{{inl(b[1])}}}\n")
+        elif kind == "p":
+            body.append(inl(b[1]) + "\n")
+        elif kind == "small":
+            body.append(f"{{\\small {inl(b[1])}\\par}}\n")
+        elif kind == "bullets":
+            items = "\n".join(f"  \\item {inl(x)}" for x in b[1])
+            env = f"\\begin{{itemize}}\n{items}\n\\end{{itemize}}"
+            body.append((f"{{\\small\n{env}\n}}" if b[2] == "small" else env) + "\n")
+        elif kind == "figure":
+            rel = _copy_figure(b[1], out_path)
+            cap = f"\\\\[0.4em]\n{{\\small\\itshape {inl(b[2])}\\par}}" if b[2] else ""
+            body.append("\\begin{center}\n"
+                        f"\\includegraphics[width=\\linewidth,height=0.42\\textheight,keepaspectratio]{{{rel}}}{cap}\n"
+                        "\\end{center}\n")
+        elif kind == "table":
+            rows = b[1]
+            spec = "l" + "r" * (len(rows[0]) - 1)
+            lines = [" & ".join(f"\\textbf{{{inl(str(c))}}}" for c in rows[0]) + r" \\ \hline"]
+            lines += [" & ".join(inl(str(c)) for c in r) + r" \\" for r in rows[1:]]
+            body.append(f"\\begin{{tabular}}{{{spec}}}\n\\hline\n" + "\n".join(lines) + "\n\\hline\n\\end{tabular}\n")
+        elif kind == "spacer":
+            body.append(f"\\vspace{{{b[1]}in}}\n")
+
+    for b in cover:
+        put(b)
+    body.append("\\newpage\n")
+    for b in _flat(blocks):
+        put(b)
+    head = "\n".join([
+        "% Written by titus-scraper. Compile with pdflatex, or with xelatex or lualatex for non-Latin scripts.",
+        "% The figures are in the folder next to this file. Keep the two together.",
+        r"\documentclass[11pt]{article}",
+        r"\usepackage{iftex}",
+        r"\ifPDFTeX",
+        r"  \usepackage[utf8]{inputenc}",
+        r"  \usepackage[T1]{fontenc}",
+        r"  \usepackage{lmodern}",
+        r"  \usepackage{textcomp}",
+        r"\else",
+        r"  \usepackage{fontspec}",
+        r"\fi",
+        r"\usepackage[margin=1in]{geometry}",
+        r"\usepackage{graphicx}",
+        r"\usepackage{xcolor}",
+        r"\definecolor{tslink}{RGB}{42,120,214}",
+        r"\usepackage[colorlinks=true,urlcolor=tslink,linkcolor=black]{hyperref}",
+        r"\setlength{\parindent}{0pt}",
+        r"\setlength{\parskip}{0.6em}",
+        f"\\hypersetup{{pdftitle={{{_tex_escape(title)}}},pdfauthor={{{_tex_escape(author or 'titus-scraper')}}}}}",
+        r"\begin{document}",
+        ""])
+    out_path.write_text(head + "\n".join(body) + "\n\\end{document}\n", encoding="utf-8")
     return out_path
 
 # --------------------------------------------------------------------------- commands
@@ -4953,7 +5050,7 @@ def cmd_report(a):
     fmts = [f.strip().lower().lstrip(".") for f in (a.format or "").replace(" ", ",").split(",") if f.strip()]
     if not fmts:
         fmts = [Path(a.out).suffix.lstrip(".").lower()] if a.out and Path(a.out).suffix else ["pdf"]
-    fmts = list(dict.fromkeys({"markdown": "md", "htm": "html", "word": "docx"}.get(f, f) for f in fmts))
+    fmts = list(dict.fromkeys(FORMAT_ALIASES.get(f, f) for f in fmts))
     bad = [f for f in fmts if f not in REPORT_FORMATS]
     if bad:
         raise SystemExit(f"report: unknown format {', '.join(bad)}. Use one or more of: {', '.join(REPORT_FORMATS)}.")
@@ -5329,6 +5426,15 @@ def cmd_selftest(a):
     htxt = hp.read_text(encoding="utf-8")
     assert htxt.startswith("<!DOCTYPE html>") and htxt.count("data:image/png;base64,") >= len(REQUIRED_FIGURES)
     assert "<a href=\"https://example.com\">link</a>" in htxt and "<strong>synthetic</strong>" in htxt
+    tx = build_pdf(tmp, blog, out / "report.tex", fmt="tex")
+    ttxt = tx.read_text(encoding="utf-8")
+    assert "\\documentclass" in ttxt and ttxt.rstrip().endswith("\\end{document}")
+    tex_figs = re.findall(r"\\includegraphics\[[^\]]*\]\{([^}]+)\}", ttxt)
+    assert len(tex_figs) >= len(REQUIRED_FIGURES) and all((tx.parent / f).exists() for f in tex_figs), tex_figs
+    assert "\\href{https://example.com}{link}" in ttxt and "\\textbf{synthetic}" in ttxt and "\\section*{Synthetic test post}" in ttxt
+    assert "\\subsection*{Key figures}" in ttxt and "\\subsection*{About the data}" in ttxt and " \\\\ \\hline" in ttxt
+    for env in ("itemize", "center", "tabular"):
+        assert ttxt.count("\\begin{" + env + "}") == ttxt.count("\\end{" + env + "}") > 0, env
     try:
         import docx
         dx = build_pdf(tmp, blog, out / "report.docx", fmt="docx")
