@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.3.2 (30 November 2026)
 
 - `collect --max-posts N` caps the number of posts across all sources together. The budget is shared evenly among the sources that can run, a source that returns fewer passes the rest of its share on, and a source that returns more keeps posts spread across the window. It replaces the default cap of 5,000 posts per search string on each source, which still applies when no number is given. `manifest.jsonl` records each source's share. SKILL.md tells Claude to turn a number given in plain words ("I need 100 posts") into `--max-posts`.
 - The blog post has a new section, "What it all adds up to", that synthesises everything in the scraped data after the evidence and before the caveats. SKILL.md describes it, and the report builder warns when a post has none.
