@@ -54,3 +54,40 @@ jobs:
         run: pip install pypdf
       - name: Run the tests in the conda environment
         run: python -m unittest discover -s tests -v
+
+  latex:
+    name: latex (compile the .tex report)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install TeX Live
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends texlive-latex-base texlive-latex-recommended \
+            texlive-latex-extra texlive-fonts-recommended texlive-xetex lmodern
+      - name: Install packages
+        run: pip install -r requirements.txt pypdf
+      - name: Write the sample reports with the self-test
+        run: python skills/titus-scraper/scripts/titus_scraper.py selftest --data selftest-run
+      - name: Compile report.tex with pdflatex and xelatex
+        working-directory: selftest-run/outputs
+        run: |
+          pdflatex -interaction=nonstopmode -halt-on-error report.tex
+          xelatex -interaction=nonstopmode -halt-on-error -jobname=report-xelatex report.tex
+          ls -l report.pdf report-xelatex.pdf
+      - name: Keep the compiled PDFs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: latex-pdfs
+          path: |
+            selftest-run/outputs/report.pdf
+            selftest-run/outputs/report-xelatex.pdf
+            selftest-run/outputs/report.log
+          if-no-files-found: ignore
+
