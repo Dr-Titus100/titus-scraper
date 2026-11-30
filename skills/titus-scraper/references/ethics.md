@@ -1,6 +1,6 @@
 # Ethics and data care
 
-Public posts are not the same as consent. In a survey of Twitter users (Fiesler and Proferes 2018), most didn't know their posts were used in research, most accepted analysis in aggregate, and many didn't want a post quoted with their name. A searchable quote can lead a stranger straight to a low-profile person. These rules follow from that. None of this is legal advice.
+Public posts are not the same as consent. In a survey of Twitter users (Fiesler and Proferes 2018), most didn't know researchers used their posts, most accepted analysis in aggregate, and many didn't want a post quoted with their name. A searchable quote can lead a stranger straight to a low-profile person. These rules follow from that. None of this is legal advice.
 
 ## Collecting
 
@@ -15,10 +15,10 @@ Public posts are not the same as consent. In a survey of Twitter users (Fiesler 
 ## Storing
 
 - Keep run folders on your own computer or your institution's storage. Don't upload other people's posts to shared drives or cloud notebooks.
-- Keep the minimum: the analysis needs text, time, platform and counts, not profile details.
+- Keep the minimum: the analysis needs only text, time, platform and counts. Leave out profile details.
 - Keys stay in environment variables, never in files, notebooks or version control.
 - Say whether any text was sent to an outside AI service. Prefer local models for sensitive topics.
-- YouTube's developer policies limit how long API data may be kept. Run `purge --platform youtube --older-than-days 30` on their schedule and keep only derived statistics.
+- YouTube's developer policies limit how long you may keep API data. Run `purge --platform youtube --older-than-days 30` on their schedule and keep only derived statistics.
 - Deletion requests: `purge --author HANDLE`, then rerun `analyze` and `report`. Raw response files may also hold the person's posts inside larger pages, so delete those too when the request covers them.
 - A reasonable default is to delete raw text a few months after publishing, and keep aggregates and post ids.
 - If the data includes people in the EU or UK, data protection law applies even to an individual researcher. Write a short note on your lawful basis (usually legitimate interest), keep identifiers apart from text, and publish a removal contact.
@@ -28,7 +28,7 @@ Public posts are not the same as consent. In a survey of Twitter users (Fiesler 
 
 - Lead with aggregates.
 - Quote public figures, organisations and outlets word for word with attribution and a link, since their public statements are the point.
-- For ordinary users: no handles, no embeds, no word-for-word quotes, because an exact quote can be found with a platform search. Paraphrase, check that the paraphrase can't be searched back, or label a composite quote as composite.
+- For ordinary users: no handles, no embeds, no word-for-word quotes, because a platform search can find an exact quote. Paraphrase, check that a search can't trace the paraphrase back, or label a composite quote as composite.
 - Don't quote ordinary users at all on health, sexuality, immigration status, or anything involving children.
 - Before publishing, check that every quoted post still exists, and drop deleted ones.
 - Quote news articles briefly with a link. Don't reproduce article text at length.

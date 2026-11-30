@@ -1,6 +1,6 @@
 # Sources: what each one gives, its limits and how to reach it
 
-Platform rules change often. The limits below come from official pages as last read, and the ones marked "check" could not be confirmed for this release. Before each study, open the terms and docs links that `init` puts in `sources.csv`, and fill in the date checked. When a call fails in a way that contradicts this file, trust the error and tell the user.
+Platform rules change often. The limits below come from official pages as last read. Recheck any marked "check", because no official page confirmed them for this release. Before each study, open the terms and docs links that `init` puts in `sources.csv`, and fill in the date checked. When a call fails in a way that contradicts this file, trust the error and tell the user.
 
 ## Social platforms
 
@@ -19,9 +19,21 @@ Mastodon servers have their own rules. Some forbid research collection. Read eac
 
 ### World news sites (`news`, no key)
 
-`news` reads about 170 English-language outlets from every region (the list is `WORLD_NEWS` in the script, and `check` prints its size). Examples: GhanaWeb, TV3 News (3news.com), MyJoyOnline, Citi Newsroom and Graphic Online in Ghana; Punch, Premium Times and Channels TV in Nigeria; Nation and The Standard in Kenya; News24 and Daily Maverick in South Africa; AP, The New York Times, The Washington Post, CNN, Fox News and NPR in the United States; BBC News, The Guardian and The Independent in the United Kingdom; Al Jazeera, Arab News and The Times of Israel in the Middle East; The Hindu, Dawn, The Straits Times, The Japan Times and the South China Morning Post in Asia; ABC and RNZ in the Pacific; CBC, The Gleaner and Trinidad Guardian in the Americas; DW, France 24 and The Kyiv Independent in Europe.
+`news` reads about 170 English-language outlets from every region (the list is `WORLD_NEWS` in the script, and `check` prints its size). Examples:
 
-For each site it reads the sitemaps that robots.txt lists (news sitemaps first, up to `--sitemaps-per-site` files) and the RSS or Atom feeds the home page announces, then keeps items that match the query. `--country` narrows the list, and `--site DOMAIN` adds any other public site. Sites that block automated readers, list no sitemap and announce no feed, or fail are listed in `access_report.md`. Sitemaps and feeds hold recent items, often the last few days to months, so run collect on a schedule for long windows and use GDELT, the Guardian and NYT archive mode for older news.
+- Ghana: GhanaWeb, TV3 News (3news.com), MyJoyOnline, Citi Newsroom and Graphic Online
+- Nigeria: Punch, Premium Times and Channels TV
+- Kenya: Nation and The Standard
+- South Africa: News24 and Daily Maverick
+- United States: AP, The New York Times, The Washington Post, CNN, Fox News and NPR
+- United Kingdom: BBC News, The Guardian and The Independent
+- Middle East: Al Jazeera, Arab News and The Times of Israel
+- Asia: The Hindu, Dawn, The Straits Times, The Japan Times and the South China Morning Post
+- Pacific: ABC and RNZ
+- Americas: CBC, The Gleaner and Trinidad Guardian
+- Europe: DW, France 24 and The Kyiv Independent
+
+For each site it reads the sitemaps that robots.txt lists (news sitemaps first, up to `--sitemaps-per-site` files) and the RSS or Atom feeds the home page announces, then keeps items that match the query. `--country` narrows the list, and `--site DOMAIN` adds any other public site. `access_report.md` lists the sites that block automated readers, list no sitemap and announce no feed, or fail. Sitemaps and feeds hold recent items, often the last few days to months, so run collect on a schedule for long windows and use GDELT, the Guardian and NYT archive mode for older news.
 
 ### Other news sources
 

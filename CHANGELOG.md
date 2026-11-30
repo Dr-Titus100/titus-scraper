@@ -19,8 +19,8 @@
 ## 2.3.0 (29 November 2026)
 
 - The PDF holds Part 1 only by default: the blog post, its key figures, a short note on the data and the sources. `report --full` adds Part 2, the analysis report.
-- Part 1 always shows four figures, each with an explanation written from the data: an oval word cloud, the most used words (counted as posts and articles that use each word), mean sentiment over time (by day, week or month, depending on the window) and the hashtag network map. Any figure the post doesn't place is added in a "Key figures" section.
-- Sources are capped at the 10 most relevant, ranked by how strongly each item names the query and how many outlets ran its story, one per outlet first. `--max-sources N` changes the number, and `0` lists them all. `sources.csv` still keeps every one.
+- Part 1 always shows four figures, each with an explanation written from the data: an oval word cloud, the most used words (counted as posts and articles that use each word), mean sentiment over time (by day, week or month, depending on the window) and the hashtag network map. The builder adds any figure the post doesn't place in a "Key figures" section.
+- The sources list stops at the 10 most relevant, ranked by how strongly each item names the query and how many outlets ran its story, one per outlet first. `--max-sources N` changes the number, and `0` lists them all. `sources.csv` still keeps every one.
 - SKILL.md asks the post to carry every important finding, since Part 2 is no longer there by default.
 - `report --hide-word NAME` keeps a private person's name out of the word cloud, the word lists and the networks.
 - Pieces of web links (https, www, com) no longer count as words.
@@ -30,24 +30,24 @@
 
 - New `news` source: about 170 English-language news outlets in every region, read through their public sitemaps and feeds with no key (GhanaWeb, TV3 News, The New York Times, BBC News, Al Jazeera and many more). `--country` narrows it and `--site` adds any public site. Sites are read in parallel.
 - New `blogs` source: Medium and WordPress.com tag feeds built from the query.
-- `collect` tries every source by default. Sources without a key are skipped, and `access_report.md` explains each one and how to add its key.
+- `collect` tries every source by default. It skips sources without a key, and `access_report.md` explains each one and how to add its key.
 - `fetch-text` reads article pages from every public site in the data by default, still with robots.txt, paywall and block checks.
 - Main headlines: stories grouped across outlets and ranked by coverage, with links, in the reading packet and the PDF.
 - A Sources section in the PDF and `sources.csv`, listing every outlet and article with links.
 - The word network is now directed and built from all the collected text: arrows show which words follow which, and line width shows how often. `--network post` keeps the old version.
-- New `videos` and `transcribe` commands: with the user's approval, English videos are transcribed on the user's computer (faster-whisper), and the transcripts join their posts' text for the analysis.
+- New `videos` and `transcribe` commands: with the user's approval, faster-whisper transcribes English videos on the user's computer, and the transcripts join their posts' text for the analysis.
 
 Fixes after the first real run:
 - The word flow network no longer crashes when it has more words than arrows.
-- Sitemaps that are not well-formed XML (GhanaWeb's, for one) are now read block by block instead of being skipped.
+- The run now reads sitemaps that are not well-formed XML block by block. Before, it skipped them.
 - `init` takes `--country` like `collect` does and writes the countries into the protocol.
-- When a video's audio file can't be deleted, it is emptied instead.
+- When the run can't delete a video's audio file, it empties the file instead.
 
 ## 2.1.0 (18 November 2026)
 
-- Several hashtags for one topic: `--value "#MakeAmericaGreatAgain,#MAGA,#maga"`. Matching ignores case, each tag is searched once, and the query dictionary lists the spellings given. CamelCase tags also add their phrase.
+- Several hashtags for one topic: `--value "#MakeAmericaGreatAgain,#MAGA,#maga"`. Matching ignores case, the run searches each tag once, and the query dictionary lists the spellings given. CamelCase tags also add their phrase.
 - New `compare` command for two to four topics, each studied in its own run folder: volume and peaks, sentiment, stance and emotion side by side with Newcombe 95% intervals for each difference (overall and per platform), keyness between topics, and overlap (items found by both searches, accounts and outlets active on both, shared hashtags, items that mention both).
-- `report` on a comparison folder builds one PDF: the comparison post, the comparison tables and figures, then each topic's full report. Figures for each topic are named `t1.NAME`, `t2.NAME`.
+- `report` on a comparison folder builds one PDF: the comparison post, the comparison tables and figures, then each topic's full report. Each topic's figures take the names `t1.NAME`, `t2.NAME`.
 - SKILL.md has a "Comparing two topics" workflow with an outline for the comparison post.
 
 ## 2.0.0 (18 November 2026)

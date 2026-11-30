@@ -1,6 +1,6 @@
 # titus-scraper
 
-titus-scraper is a skill for Claude, and a command-line tool for anyone, that studies a hashtag, a topic or a public account across public social posts and news, or compares two to four topics side by side. Give it `#BlackLivesMatter`, a list of spellings such as `#MakeAmericaGreatAgain,#MAGA,#maga`, "Make America Great Again" or `user@mastodon.social`, and it collects public posts and articles through official APIs, feeds and sitemaps, audits the data, analyses the text, and produces one PDF: a news-style blog post on what people said and what the news reported, with seven key figures, every important finding and the ten most relevant sources. The full analysis report behind it is added on request (`report --full`).
+titus-scraper is a skill for Claude, and a command-line tool for anyone, that studies a hashtag, a topic or a public account across public social posts and news, or compares two to four topics side by side. Give it `#BlackLivesMatter`, a list of spellings such as `#MakeAmericaGreatAgain,#MAGA,#maga`, "Make America Great Again" or `user@mastodon.social`, and it collects public posts and articles through official APIs, feeds and sitemaps, audits the data, analyses the text, and produces one PDF: a news-style blog post on what people said and what the news reported, with seven key figures, every important finding and the ten most relevant sources. `report --full` adds the full analysis report behind it.
 
 It reads public material only, through the routes each source offers for machines. It never logs in on anyone's behalf, gets around a paywall, a rate limit or a block, or uses scraping tools that break a platform's terms.
 
@@ -13,14 +13,14 @@ It reads public material only, through the routes each source offers for machine
 | World news | about 170 English-language outlets in every region through their public sitemaps and feeds, with no key (GhanaWeb, TV3 News, The New York Times, BBC News, Al Jazeera, Punch, The Hindu, ABC Australia and more), plus any site with `--site` |
 | Blogs | Medium and WordPress.com tag feeds built from the query, and any RSS or Atom feed: personal sites, Medium authors, Substack |
 
-Article text from news sites comes through `fetch-text`, for domains you allow after reading their terms. Each page is checked against robots.txt and for paywalls, requests to a site are at least 10 seconds apart, and a block stops all requests to that site.
+Article text from news sites comes through `fetch-text`, for domains you allow after reading their terms. The tool checks each page against robots.txt and for paywalls, spaces requests to a site at least 10 seconds apart, and a block stops all requests to that site.
 
-Sources that need a key or login are skipped when the key is missing, and the run carries on with the open sources. `access_report.md` lists each skipped source, why, and how to add the key. X, LinkedIn, Facebook and TikTok have no free official route to public posts, so they are left out and the report says so.
+When a source needs a key or login that isn't set, the run skips it and carries on with the open sources. `access_report.md` lists each skipped source, why, and how to add the key. X, LinkedIn, Facebook and TikTok have no free official route to public posts, so they are left out and the report says so.
 
 ## What the analysis covers
 
 - A written protocol and source registry before collection (`init`)
-- A query dictionary that keeps exact hashtags, phrases and counter-tags apart, so results can be reported per match type. One topic can take many hashtags in any case (`#MAGA`, `#maga`, `#MakeAmericaGreatAgain`), merged case-insensitively
+- A query dictionary that keeps exact hashtags, phrases and counter-tags apart, so you can report results per match type. One topic can take many hashtags in any case (`#MAGA`, `#maga`, `#MakeAmericaGreatAgain`), merged case-insensitively
 - `compare` for two to four topics: volume and peaks, tone and stance side by side with 95% intervals for each difference, distinctive words, and overlap (shared posts, accounts active on both, shared hashtags), in one PDF with a comparison post
 - Every raw response kept unchanged, and a request log with checksums and no secrets
 - Cleaning that keeps raw, normalised and model versions of the text, merges exact and near-duplicates (MinHash), sets reposts aside and flags suspect accounts
@@ -68,7 +68,7 @@ cp -r titus-scraper/skills/titus-scraper ~/.claude/skills/
 
 In the ChatGPT app, go to Skills, select Create, then select "Upload from your computer" and choose `titus-scraper.zip`. OpenAI lists skills for Business, Enterprise, Healthcare and Edu workspaces, and a workspace admin may need to turn them on. OpenAI's guide is [Skills in ChatGPT](https://help.openai.com/en/articles/20001066-skills-in-chatgpt).
 
-As in claude.ai, ChatGPT's code environment can limit which websites the tool reaches, so some sources may not be collected there. Codex or the command line on your own computer runs a full study.
+As in claude.ai, ChatGPT's code environment can limit which websites the tool reaches, so the tool may miss some sources there. Codex or the command line on your own computer runs a full study.
 
 ### Codex
 
