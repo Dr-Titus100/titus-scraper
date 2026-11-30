@@ -28,3 +28,23 @@ jobs:
           name: selftest-pdfs
           path: selftest-run/**/report*.pdf
           if-no-files-found: ignore
+
+  selftest-conda:
+    name: selftest (conda)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash -el {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: conda-incubator/setup-miniconda@v3
+        with:
+          miniforge-version: latest
+          environment-file: environment.yml
+          activate-environment: titus-scraper
+          conda-remove-defaults: "true"
+      - name: Install the PDF reader the self-test uses
+        run: pip install pypdf
+      - name: Run the self-test in the conda environment
+        run: python scripts/titus_scraper.py selftest --data selftest-run

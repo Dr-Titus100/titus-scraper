@@ -38,14 +38,34 @@ Sources that need a key or login are skipped when the key is missing, and the ru
 
 As a Claude skill: download `titus-scraper.zip` from the [releases page](https://github.com/Dr-Titus100/titus-scraper/releases) and upload it in Claude's skills settings. Then ask Claude, for example, "Use titus-scraper to study #BlackLivesMatter on Bluesky, Mastodon, GDELT and GhanaWeb over the last six months".
 
-As a command-line tool:
+As a command-line tool, install the Python packages with pip or with conda. `requirements.txt` and `environment.yml` list the same packages, so use whichever you already work with.
+
+With pip (Python 3.10 or newer), in a virtual environment:
 
 ```bash
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
+```
+
+On Windows, activate the environment with `.venv\Scripts\activate` instead.
+
+With conda (Anaconda, Miniconda or Miniforge):
+
+```bash
+conda env create -f environment.yml
+conda activate titus-scraper
+```
+
+After a new release, update the environment with `pip install -r requirements.txt` or `conda env update -f environment.yml --prune`.
+
+Then run the self-test:
+
+```bash
 python scripts/titus_scraper.py selftest --data runs/selftest
 ```
 
-The self-test runs every collector against canned responses and every offline step on synthetic data, and writes a sample PDF. The transformer models are optional. Without them the tool still runs the lexical analysis, VADER sentiment (if installed) and NMF topics.
+The self-test runs every collector against canned responses and every offline step on synthetic data, and writes a sample PDF. The transformer models, Reddit and video transcription are optional, and both files list them as comments. Uncomment the ones you need and run the install or update command again. Without the transformer models the tool still runs the lexical analysis, VADER sentiment and NMF topics.
 
 ## A study from start to finish
 
