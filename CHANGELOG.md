@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## 2.3.2 (30 November 2026)
 
+- `collect --max-posts N` caps the number of posts across all sources together. The budget is shared evenly among the sources that can run, a source that returns fewer passes the rest of its share on, and a source that returns more keeps posts spread across the window. It replaces the default cap of 5,000 posts per search string on each source, which still applies when no number is given. `manifest.jsonl` records each source's share. SKILL.md tells Claude to turn a number given in plain words ("I need 100 posts") into `--max-posts`.
+- The blog post has a new section, "What it all adds up to", that synthesises everything in the scraped data after the evidence and before the caveats. SKILL.md describes it, and the report builder warns when a post has none.
 - `report --format` chooses the file type: `pdf` (the default), `docx` for Microsoft Word, `md` for Markdown, `html` for one self-contained web page, or `tex` (also `latex`) for a LaTeX document that compiles with pdflatex, xelatex or lualatex. Several at once work too (`--format pdf,docx`). Every format holds the same Part 1: the post, the seven key figures with captions and explanations, "About the data" and the capped sources. Part 2 (`--full`) stays PDF only, so `--full` with another format also writes the PDF. `python-docx` joins the requirements for Word output.
 - Shortened the summary at the top of SKILL.md from 1,306 to 907 characters. Claude, ChatGPT and Codex follow the open Agent Skills format, which allows at most 1,024, so a longer summary could stop the skill from loading. A test now fails if it grows past that.
 - The summary at the top of SKILL.md is now in quotes. Before, the `#` in `#MAGA` started a YAML comment, so anything reading the header (GitHub, and likely Claude, ChatGPT and Codex) got only its first few words: "Studies a hashtag (or several spellings of one, such as". Every earlier version had this problem. A test now checks that the full summary survives parsing.

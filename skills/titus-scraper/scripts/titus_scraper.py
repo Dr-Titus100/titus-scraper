@@ -49,7 +49,7 @@ from pathlib import Path
 import pandas as pd
 
 log = logging.getLogger("titus_scraper")
-VERSION = "2.3.1"
+VERSION = "2.3.2"
 CONTACT_ENV = "TITUS_SCRAPER_CONTACT"
 
 
@@ -4035,6 +4035,9 @@ def build_pdf(data_dir, blog_path, out_path, title=None, author="", full=False, 
         return dropped[0]
 
     lines = Path(blog_path).read_text(encoding="utf-8").splitlines()
+    if not has_synthesis(lines):
+        log.warning("blog.md has no synthesis section. SKILL.md Step 9c asks for one, \"## What it all adds up to\", "
+                    "that pulls the whole dataset together before the caveats.")
     cut = next((i for i, l in enumerate(lines) if re.match(r"^##\s+(sources|references)\b", l.strip(), flags=re.I)), None)
     main_lines, src_lines = (lines, []) if cut is None else (lines[:cut], lines[cut:])
     # the blog's own closing sections after Sources (rare) stay with the main text
@@ -4138,6 +4141,14 @@ def build_pdf(data_dir, blog_path, out_path, title=None, author="", full=False, 
                       bottomMargin=inch, title=title, author=author or "titus-scraper").build(
         story, onFirstPage=lambda c, d: None, onLaterPages=footer)
     return out_path
+
+
+SYNTHESIS_HEADING = re.compile(r"^#{2,3}\s+.*\b(adds? up|synthesis|the big picture|taken together|in sum)\b", re.I)
+
+
+def has_synthesis(lines) -> bool:
+    """True when the post has a synthesis section, such as "## What it all adds up to"."""
+    return any(SYNTHESIS_HEADING.match(l.strip()) for l in lines)
 
 
 REPORT_FORMATS = ("pdf", "docx", "md", "html", "tex")
@@ -4604,6 +4615,37 @@ def query_of(a) -> Query:
     return Query(a.type, a.value, a.alias or [], a.exclude or [], getattr(a, "counter", None) or [])
 
 
+DEFAULT_PER_SEARCH = 5000   # the default cap: posts per search string on each source, unless --max-posts or --limit is given
+
+
+def share_of(remaining: int, sources_left: int) -> int:
+    """An equal share of the posts still allowed for the sources still to run. A source that returns fewer
+    leaves the rest of its share to the sources after it."""
+    return max(0, -(-remaining // sources_left)) if sources_left > 0 else 0
+
+
+def thin_evenly(posts: list, k: int) -> list:
+    """At most k posts, spread evenly across the time window instead of the newest k. Duplicates (same source and
+    post id) count once."""
+    seen = {}
+    for p in posts:
+        seen[(p.platform, p.post_id)] = p
+    posts = sorted(seen.values(), key=lambda p: str(p.created_at or ""))
+    n = len(posts)
+    if k <= 0:
+        return []
+    if n <= k:
+        return posts
+    if k == 1:
+        return [posts[-1]]
+    picks = sorted({round(i * (n - 1) / (k - 1)) for i in range(k)})
+    return [posts[i] for i in picks]
+
+
+class LimitReached(Exception):
+    """The --max-posts budget ran out before a source's turn."""
+
+
 def cmd_collect(a):
     q, data = query_of(a), Path(a.data)
     data.mkdir(parents=True, exist_ok=True)
@@ -4616,11 +4658,24 @@ def cmd_collect(a):
         names.append("feeds")
     if a.platforms is None and a.sitemap:
         names.append("sitemaps")
+    # --max-posts: one budget for all sources, shared evenly among the ones that can run
+    budget = a.max_posts if getattr(a, "max_posts", None) and a.max_posts > 0 else None
+    runnable = [n for n in names if n in COLLECTORS and n not in CLOSED and not [k for k in COLLECTORS[n].needs if not os.environ.get(k)]]
+    left, kept_total = len(runnable), 0
     for name in names:
         started, path, c = datetime.now(timezone.utc).isoformat(), None, None
         HTTP.bind(data, name)
         before = HTTP.n
+        share = share_of(budget - kept_total, left) if budget is not None and name in runnable else None
+        # --max-posts replaces the default cap. An explicit --limit still applies on top of it.
+        if share is not None:
+            per = min(a.limit, share) if a.limit else share
+        else:
+            per = a.limit or DEFAULT_PER_SEARCH
+        collected = None
         try:
+            if share == 0:
+                raise LimitReached(f"--max-posts {budget} was reached before this source ran")
             if name in CLOSED:
                 raise NotImplementedError(f"{name}: {CLOSED[name]}")
             if name not in COLLECTORS:
@@ -4643,20 +4698,26 @@ def cmd_collect(a):
             else:
                 c = COLLECTORS[name]()
             if a.type == "user":
-                posts = c.user(a.value, since, until, a.limit)
+                posts = c.user(a.value, since, until, per)
             else:
                 tags = q.hashtags() + q.counter_tags()
                 if name in ("feeds", "sitemaps", "news", "blogs"):
                     tags = tags + q.phrases() + q.counter_phrases()
-                posts = c.hashtag(tags, since, until, a.limit)
+                posts = c.hashtag(tags, since, until, per)
                 phrases = q.phrases() + q.counter_phrases()
                 try:
-                    posts += c.topic(phrases, since, until, a.limit) if phrases and name not in ("feeds", "sitemaps", "news", "blogs") else []
+                    posts += c.topic(phrases, since, until, per) if phrases and name not in ("feeds", "sitemaps", "news", "blogs") else []
                 except NotImplementedError:
                     pass
+            if share is not None:
+                collected = len(posts)
+                posts = thin_evenly(posts, share)
+                kept_total += len(posts)
             path, status, n, err = save_posts(posts, data, name), "ok", len(posts), ""
             if isinstance(c, News) and c.site_report and all(v["status"] != "ok" for v in c.site_report.values()):
                 status, err = "error", "no news site could be read. Check the network connection, then see access_report.md"
+        except LimitReached as e:
+            status, n, err = "limit reached", 0, str(e)
         except NotImplementedError as e:
             status, n, err = "not available", 0, str(e)
         except KeyError as e:
@@ -4669,10 +4730,16 @@ def cmd_collect(a):
                  "finished": datetime.now(timezone.utc).isoformat()}
         if isinstance(c, News):
             entry["sites"] = c.site_report
+        if share is not None:
+            entry.update({"max_posts": budget, "share": share, "collected_before_cap": collected})
+        if name in runnable:
+            left -= 1
         with (data / "manifest.jsonl").open("a") as fh:
             fh.write(json.dumps(entry) + "\n")
         print(f"{name:10s} {status:14s} {n:7d} rows  {err[:100]}")
     HTTP.bind(None, "")
+    if budget is not None:
+        print(f"\nKept {kept_total:,} posts under --max-posts {budget:,}, shared evenly across the sources that could run.")
     (data / "access_report.md").write_text(access_report(data), encoding="utf-8")
     skipped = [json.loads(l) for l in (data / "manifest.jsonl").read_text().splitlines()]
     skipped = {r["platform"]: r for r in skipped if r.get("started", "") >= started_run and r.get("status") != "ok"}
@@ -5087,6 +5154,43 @@ def _selftest_units(tmp: Path):
     assert q.hashtags() == ["blacklivesmatter", "blm"] and q.phrases() == ["black lives matter"]
     assert q.matches("Marching today #BlackLivesMatter") == "#blacklivesmatter"
     assert q.match("black-lives matter, said the sign") == ("phrase", "black lives matter")
+    # --max-posts: one budget shared evenly across the sources, and posts spread across the window
+    assert [share_of(100, 3), share_of(66, 2), share_of(33, 1), share_of(0, 2), share_of(5, 0)] == [34, 33, 33, 0, 0]
+    assert has_synthesis(["# T", "## What it all adds up to"]) and not has_synthesis(["# T", "## The storylines", "## Sources"])
+    mk = lambda pl, i, day: Post(pl, f"{pl}{i}", f"#BlackLivesMatter post {i}", f"2026-01-{day:02d}T00:00:00+00:00")
+    thin = thin_evenly([mk("x", i, i + 1) for i in range(20)], 5)
+    assert [p.post_id for p in thin] == ["x0", "x5", "x10", "x14", "x19"], [p.post_id for p in thin]
+    assert len(thin_evenly([mk("x", 1, 1), mk("x", 1, 1)], 5)) == 1 and thin_evenly([mk("x", 1, 1)], 0) == []
+
+    class _Few(Collector):
+        platform = "few"
+
+        def hashtag(self, tags, since, until, limit):
+            return [mk("few", i, i + 1) for i in range(min(3, limit))]
+
+    class _Many(Collector):
+        platform = "many"
+
+        def hashtag(self, tags, since, until, limit):
+            return [mk("many", i, i % 28 + 1) for i in range(min(6000, limit))]
+
+    saved = dict(COLLECTORS)
+    COLLECTORS.update({"few": _Few, "many": _Many})
+    try:
+        args = ["collect", "--type", "hashtag", "--value", "BlackLivesMatter", "--platforms", "few,many",
+                "--since", "2026-01-01", "--until", "2026-02-01"]
+        main(args + ["--max-posts", "10", "--data", str(tmp / "maxposts")])
+        got = load_posts(tmp / "maxposts")
+        assert len(got) == 10 and int((got["platform"] == "few").sum()) == 3, got["platform"].value_counts().to_dict()
+        main(args + ["--data", str(tmp / "default")])
+        assert len(load_posts(tmp / "default")) == 3 + DEFAULT_PER_SEARCH, "no --max-posts: the default cap of 5,000 per search applies"
+        main(args + ["--max-posts", "6003", "--data", str(tmp / "override")])
+        assert len(load_posts(tmp / "override")) == 6003, "--max-posts replaces the default cap"
+        main(args + ["--limit", "50", "--data", str(tmp / "explicit")])
+        assert len(load_posts(tmp / "explicit")) == 53, "an explicit --limit sets the per-search cap"
+    finally:
+        COLLECTORS.clear()
+        COLLECTORS.update(saved)
     mg = Query("hashtag", "#MakeAmericaGreatAgain,#MakeAmericanGreatAgain,#MAGA,#maga,#makeamericagreatagain,#MAKEAMERICAGREATAGAIN")
     assert sorted(mg.hashtags()) == ["maga", "makeamericagreatagain", "makeamericangreatagain"], mg.hashtags()
     assert sorted(mg.phrases()) == ["make america great again", "make american great again"] and mg.label() == "#MakeAmericaGreatAgain"
@@ -5515,7 +5619,10 @@ def main(argv=None):
     c.add_argument("--workers", type=int, default=8, help="news: sites read at the same time")
     c.add_argument("--since", required=True)
     c.add_argument("--until", required=True)
-    c.add_argument("--limit", type=int, default=5000, help="cap per search string per platform")
+    c.add_argument("--max-posts", type=int, default=None, help="most posts to collect in total, across all sources together. "
+                   "It replaces the default cap of 5,000 per search string, and the budget is shared evenly among the sources that can run")
+    c.add_argument("--limit", type=int, default=None, help="most posts per search string on each source (default: 5,000, "
+                   "or no per-search cap when --max-posts is given)")
     c.add_argument("--feed", action="append", help="RSS or Atom feed URL, as URL or label=URL, repeatable")
     c.add_argument("--outlet", action="append", help=f"named outlet for feeds: {', '.join(sorted(set(OUTLET_FEEDS) | set(OUTLET_SITES)))}")
     c.add_argument("--site", action="append", help="news site domain: its sitemaps (sitemaps) or a Google News site search (feeds)")

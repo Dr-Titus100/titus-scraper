@@ -29,6 +29,8 @@ When a source needs a key or login that isn't set, the run skips it and carries 
 - Main headlines: the stories the most outlets ran, grouped across outlets, with links
 - A directed word network built from all the collected text: arrows show which words follow which, and line width shows how often
 - English video transcripts (with your approval, on your own computer) added to their posts before analysis
+- `collect --max-posts N` for a total number of posts across all sources, which replaces the default cap of 5,000 posts per search string on each source
+- A blog post that ends its evidence with a synthesis section, "What it all adds up to"
 - A report that holds the blog post by default, as a PDF or, with `report --format`, as Microsoft Word (.docx), Markdown, a self-contained HTML page or LaTeX (.tex), with seven key figures and their explanations (posts over time, an oval word cloud, the most used words, the word network, the hashtag network, the tone of coverage by platform and sentiment over time) and the 10 most relevant sources linked. `report --full` adds the analysis report, and `--max-sources` changes the number of sources
 - Robustness checks that recompute the headline numbers on other reasonable versions of the data
 - Two-coder validation with Cohen's kappa, Krippendorff's alpha, macro-F1, per-class scores and error-corrected shares
@@ -139,6 +141,20 @@ python skills/titus-scraper/scripts/titus_scraper.py report  --data runs/blm-vs-
 ```
 
 With Claude, the skill writes `blog.md` itself after reading the material. Without Claude, write it yourself from `reading_packet.md`, `audit.md` and `summary.json`. [SKILL.md](skills/titus-scraper/SKILL.md) describes the newsroom approach the skill follows.
+
+## How many posts
+
+By default, every search on every source stops at 5,000 posts. A search here is one hashtag or phrase on one source, such as #BlackLivesMatter on Mastodon, so a study with five hashtags and phrases can still collect up to 25,000 posts from one source. Most sources list their newest posts first, so a busy hashtag that passes 5,000 loses the start of the window. The audit shows that as empty early weeks.
+
+To set the number yourself, use `--max-posts`. It is a total across all sources together, and it replaces the default cap:
+
+```bash
+python skills/titus-scraper/scripts/titus_scraper.py collect --type hashtag --value BlackLivesMatter --max-posts 100 --since 2026-05-01 --until 2026-11-01 --data runs/blm
+```
+
+The run shares the total evenly among the sources that can run (sources without a key don't count). A source that returns fewer than its share passes the rest to the sources after it. A source that returns more keeps posts spread evenly across the window, from the earliest to the latest. `manifest.jsonl` records each source's share.
+
+With Claude, ask in plain words, such as "I need 100 posts" or "get about 2,000 posts from all sources", and the skill passes the number as `--max-posts`. `--limit N` changes the per-search cap from 5,000 to N, for example to collect more from one busy hashtag without setting a total.
 
 ## Keys
 
