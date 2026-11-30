@@ -4615,7 +4615,7 @@ def query_of(a) -> Query:
     return Query(a.type, a.value, a.alias or [], a.exclude or [], getattr(a, "counter", None) or [])
 
 
-NO_LIMIT = 10 ** 9     # "no cap": collectors still stop at the end of the window and at each API's own limits
+DEFAULT_PER_SEARCH = 5000   # the default cap: posts per search string on each source, unless --max-posts or --limit is given
 
 
 def share_of(remaining: int, sources_left: int) -> int:
@@ -4667,7 +4667,11 @@ def cmd_collect(a):
         HTTP.bind(data, name)
         before = HTTP.n
         share = share_of(budget - kept_total, left) if budget is not None and name in runnable else None
-        per = min(a.limit or NO_LIMIT, share if share is not None else NO_LIMIT)
+        # --max-posts replaces the default cap. An explicit --limit still applies on top of it.
+        if share is not None:
+            per = min(a.limit, share) if a.limit else share
+        else:
+            per = a.limit or DEFAULT_PER_SEARCH
         collected = None
         try:
             if share == 0:
@@ -5168,7 +5172,7 @@ def _selftest_units(tmp: Path):
         platform = "many"
 
         def hashtag(self, tags, since, until, limit):
-            return [mk("many", i, i % 28 + 1) for i in range(min(500, limit))]
+            return [mk("many", i, i % 28 + 1) for i in range(min(6000, limit))]
 
     saved = dict(COLLECTORS)
     COLLECTORS.update({"few": _Few, "many": _Many})
@@ -5178,8 +5182,12 @@ def _selftest_units(tmp: Path):
         main(args + ["--max-posts", "10", "--data", str(tmp / "maxposts")])
         got = load_posts(tmp / "maxposts")
         assert len(got) == 10 and int((got["platform"] == "few").sum()) == 3, got["platform"].value_counts().to_dict()
-        main(args + ["--data", str(tmp / "nolimit")])
-        assert len(load_posts(tmp / "nolimit")) == 503, "no --max-posts means no cap"
+        main(args + ["--data", str(tmp / "default")])
+        assert len(load_posts(tmp / "default")) == 3 + DEFAULT_PER_SEARCH, "no --max-posts: the default cap of 5,000 per search applies"
+        main(args + ["--max-posts", "6003", "--data", str(tmp / "override")])
+        assert len(load_posts(tmp / "override")) == 6003, "--max-posts replaces the default cap"
+        main(args + ["--limit", "50", "--data", str(tmp / "explicit")])
+        assert len(load_posts(tmp / "explicit")) == 53, "an explicit --limit sets the per-search cap"
     finally:
         COLLECTORS.clear()
         COLLECTORS.update(saved)
@@ -5611,9 +5619,10 @@ def main(argv=None):
     c.add_argument("--workers", type=int, default=8, help="news: sites read at the same time")
     c.add_argument("--since", required=True)
     c.add_argument("--until", required=True)
-    c.add_argument("--max-posts", type=int, default=None, help="most posts to collect in total, across all sources together "
-                   "(default: no limit). The budget is shared evenly among the sources that can run")
-    c.add_argument("--limit", type=int, default=None, help="most posts per search string on each source (default: no limit)")
+    c.add_argument("--max-posts", type=int, default=None, help="most posts to collect in total, across all sources together. "
+                   "It replaces the default cap of 5,000 per search string, and the budget is shared evenly among the sources that can run")
+    c.add_argument("--limit", type=int, default=None, help="most posts per search string on each source (default: 5,000, "
+                   "or no per-search cap when --max-posts is given)")
     c.add_argument("--feed", action="append", help="RSS or Atom feed URL, as URL or label=URL, repeatable")
     c.add_argument("--outlet", action="append", help=f"named outlet for feeds: {', '.join(sorted(set(OUTLET_FEEDS) | set(OUTLET_SITES)))}")
     c.add_argument("--site", action="append", help="news site domain: its sitemaps (sitemaps) or a Google News site search (feeds)")
