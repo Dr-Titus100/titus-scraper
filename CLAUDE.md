@@ -11,6 +11,7 @@
 - The skill is `skills/titus-scraper/`: `SKILL.md`, `scripts/titus_scraper.py` and `references/`. The release zip holds that folder and nothing else.
 - `.claude-plugin/` makes the repository a Claude Code plugin marketplace. Keep the version in `plugin.json`, `marketplace.json` and `VERSION` in the script the same.
 - `requirements.txt` and `environment.yml` list the same packages. Change both together.
+- The skill has to load in Claude, ChatGPT and Codex. Keep SKILL.md in the open Agent Skills format: a `name` of up to 64 characters (lower case and hyphens) and a `description` of up to 1,024 characters. `tests/test_metadata.py` checks both.
 
 ## Writing
 - Everything you write here follows the titus-humanizer rules: no em dashes, no semicolons, no "not X, but Y" framing and no slogans.

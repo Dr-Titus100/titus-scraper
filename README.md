@@ -36,7 +36,9 @@ Sources that need a key or login are skipped when the key is missing, and the ru
 
 ## Install
 
-Each release on the [Releases page](https://github.com/Dr-Titus100/titus-scraper/releases) includes `titus-scraper.zip`, which holds the skill folder. Upload it as it is, without unzipping it.
+The simplest way to install is to copy this repository's link, https://github.com/Dr-Titus100/titus-scraper.git, into Claude, Claude Code, ChatGPT or Codex and ask it to help you install the skill. It will handle the installation for you, or walk you through any step it can't do itself. To install it yourself, follow the steps below.
+
+Each release on the [Releases page](https://github.com/Dr-Titus100/titus-scraper/releases) includes `titus-scraper.zip`, which holds the skill folder. The same zip works in claude.ai, the Claude desktop app and ChatGPT. Upload it as it is, without unzipping it.
 
 ### Claude (claude.ai and the desktop app)
 
@@ -44,7 +46,7 @@ Each release on the [Releases page](https://github.com/Dr-Titus100/titus-scraper
 2. Open [Customize > Skills](https://claude.ai/customize/skills), choose "Upload a skill" and select `titus-scraper.zip`.
 3. Turn the skill on in your skills list. Then ask Claude, for example, "Use titus-scraper to study #BlackLivesMatter on Bluesky, Mastodon, GDELT and GhanaWeb over the last six months".
 
-Claude's code sandbox can limit which websites the tool reaches. For a full study, Claude Code or the command line on your own computer works best.
+Claude's code sandbox can limit which websites the tool reaches. For a full study, Claude Code, Codex or the command line on your own computer works best.
 
 ### Claude Code
 
@@ -61,6 +63,24 @@ You can also copy the skill folder in by hand:
 git clone https://github.com/Dr-Titus100/titus-scraper.git
 cp -r titus-scraper/skills/titus-scraper ~/.claude/skills/
 ```
+
+### ChatGPT
+
+In the ChatGPT app, go to Skills, select Create, then select "Upload from your computer" and choose `titus-scraper.zip`. OpenAI lists skills for Business, Enterprise, Healthcare and Edu workspaces, and a workspace admin may need to turn them on. OpenAI's guide is [Skills in ChatGPT](https://help.openai.com/en/articles/20001066-skills-in-chatgpt).
+
+As in claude.ai, ChatGPT's code environment can limit which websites the tool reaches, so some sources may not be collected there. Codex or the command line on your own computer runs a full study.
+
+### Codex
+
+Codex loads skills from `~/.agents/skills` in your home folder, or from `.agents/skills` inside a project:
+
+```
+git clone https://github.com/Dr-Titus100/titus-scraper.git
+mkdir -p ~/.agents/skills
+cp -r titus-scraper/skills/titus-scraper ~/.agents/skills/
+```
+
+Then install the Python packages, as in the Command line section below. The collectors read websites, so Codex needs network access when it runs them. If its sandbox blocks the network, allow access when Codex asks, or change the sandbox setting for the session. OpenAI's guide is [Build skills](https://developers.openai.com/codex/build-skills).
 
 ### Command line
 
