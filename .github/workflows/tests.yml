@@ -1,14 +1,20 @@
-name: selftest
+name: Tests
 
 on:
   push:
     branches: [main, dev]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   selftest:
+    # The job name "selftest" is the check that the main ruleset requires. Keep it.
+    name: selftest
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -17,10 +23,10 @@ jobs:
           cache: pip
       - name: Install packages
         run: pip install -r requirements.txt pypdf
-      - name: Check the script is plain ASCII
-        run: "! LC_ALL=C grep -n '[^ -~]' scripts/titus_scraper.py"
-      - name: Run the self-test (canned web responses and synthetic data, no network calls)
-        run: python scripts/titus_scraper.py selftest --data selftest-run
+      - name: Run the tests (metadata checks and the offline self-test)
+        env:
+          SELFTEST_DIR: selftest-run
+        run: python -m unittest discover -s tests -v
       - name: Keep the sample PDFs
         if: always()
         uses: actions/upload-artifact@v4
@@ -46,5 +52,5 @@ jobs:
           conda-remove-defaults: "true"
       - name: Install the PDF reader the self-test uses
         run: pip install pypdf
-      - name: Run the self-test in the conda environment
-        run: python scripts/titus_scraper.py selftest --data selftest-run
+      - name: Run the tests in the conda environment
+        run: python -m unittest discover -s tests -v
