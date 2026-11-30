@@ -29,6 +29,8 @@ When a source needs a key or login that isn't set, the run skips it and carries 
 - Main headlines: the stories the most outlets ran, grouped across outlets, with links
 - A directed word network built from all the collected text: arrows show which words follow which, and line width shows how often
 - English video transcripts (with your approval, on your own computer) added to their posts before analysis
+- `collect --max-posts N` for a total number of posts across all sources (no limit by default)
+- A blog post that ends its evidence with a synthesis section, "What it all adds up to"
 - A report that holds the blog post by default, as a PDF or, with `report --format`, as Microsoft Word (.docx), Markdown, a self-contained HTML page or LaTeX (.tex), with seven key figures and their explanations (posts over time, an oval word cloud, the most used words, the word network, the hashtag network, the tone of coverage by platform and sentiment over time) and the 10 most relevant sources linked. `report --full` adds the analysis report, and `--max-sources` changes the number of sources
 - Robustness checks that recompute the headline numbers on other reasonable versions of the data
 - Two-coder validation with Cohen's kappa, Krippendorff's alpha, macro-F1, per-class scores and error-corrected shares
