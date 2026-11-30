@@ -1,0 +1,62 @@
+# Changelog
+
+## 2.3.1 (29 November 2026)
+
+- Part 1 now always shows seven key figures, adding three to the four from 2.3.0: posts over time (`volume`), the word network (`network`) and the tone of coverage by platform (`sentiment`). Each comes with a caption and an explanation built from the data: the busiest periods for volume, the three strongest links for the word network, and the shares per platform with 95% intervals for tone.
+- Posts over time uses the same bins as sentiment over time: days for windows under three weeks, weeks up to about six months, months beyond that.
+- Key figures that the post doesn't place carry a caption as well as an explanation.
+- The hashtag map keeps small clusters near the main one, spreads dense groups out and labels each tag with a halo.
+- A heading that comes right before a figure stays on the same page as the figure.
+
+## 2.3.0 (29 November 2026)
+
+- The PDF holds Part 1 only by default: the blog post, its key figures, a short note on the data and the sources. `report --full` adds Part 2, the analysis report.
+- Part 1 always shows four figures, each with an explanation written from the data: an oval word cloud, the most used words (counted as posts and articles that use each word), mean sentiment over time (by day, week or month, depending on the window) and the hashtag network map. Any figure the post doesn't place is added in a "Key figures" section.
+- Sources are capped at the 10 most relevant, ranked by how strongly each item names the query and how many outlets ran its story, one per outlet first. `--max-sources N` changes the number, and `0` lists them all. `sources.csv` still keeps every one.
+- SKILL.md asks the post to carry every important finding, since Part 2 is no longer there by default.
+- `report --hide-word NAME` keeps a private person's name out of the word cloud, the word lists and the networks.
+- Pieces of web links (https, www, com) no longer count as words.
+- The hashtag network lowers its threshold step by step before giving up, and says why when it can't be drawn.
+
+## 2.2.0 (29 November 2026)
+
+- New `news` source: about 170 English-language news outlets in every region, read through their public sitemaps and feeds with no key (GhanaWeb, TV3 News, The New York Times, BBC News, Al Jazeera and many more). `--country` narrows it and `--site` adds any public site. Sites are read in parallel.
+- New `blogs` source: Medium and WordPress.com tag feeds built from the query.
+- `collect` tries every source by default. Sources without a key are skipped, and `access_report.md` explains each one and how to add its key.
+- `fetch-text` reads article pages from every public site in the data by default, still with robots.txt, paywall and block checks.
+- Main headlines: stories grouped across outlets and ranked by coverage, with links, in the reading packet and the PDF.
+- A Sources section in the PDF and `sources.csv`, listing every outlet and article with links.
+- The word network is now directed and built from all the collected text: arrows show which words follow which, and line width shows how often. `--network post` keeps the old version.
+- New `videos` and `transcribe` commands: with the user's approval, English videos are transcribed on the user's computer (faster-whisper), and the transcripts join their posts' text for the analysis.
+
+Fixes after the first real run:
+- The word flow network no longer crashes when it has more words than arrows.
+- Sitemaps that are not well-formed XML (GhanaWeb's, for one) are now read block by block instead of being skipped.
+- `init` takes `--country` like `collect` does and writes the countries into the protocol.
+- When a video's audio file can't be deleted, it is emptied instead.
+
+## 2.1.0 (18 November 2026)
+
+- Several hashtags for one topic: `--value "#MakeAmericaGreatAgain,#MAGA,#maga"`. Matching ignores case, each tag is searched once, and the query dictionary lists the spellings given. CamelCase tags also add their phrase.
+- New `compare` command for two to four topics, each studied in its own run folder: volume and peaks, sentiment, stance and emotion side by side with Newcombe 95% intervals for each difference (overall and per platform), keyness between topics, and overlap (items found by both searches, accounts and outlets active on both, shared hashtags, items that mention both).
+- `report` on a comparison folder builds one PDF: the comparison post, the comparison tables and figures, then each topic's full report. Figures for each topic are named `t1.NAME`, `t2.NAME`.
+- SKILL.md has a "Comparing two topics" workflow with an outline for the comparison post.
+
+## 2.0.0 (18 November 2026)
+
+- New sources: Mastodon hashtag timelines and accounts (no key), news sitemaps for sites without an API such as GhanaWeb, outlet feeds and Google News site searches (`--outlet`, `--site`, `--google-news`), and NYT archive mode (`--nyt-mode archive`).
+- New `fetch-text` command: article text for domains you allow, with robots.txt, paywall and terms checks, a 10-second gap per site, and a stop on any block.
+- New `init` command: a study protocol and a source registry before collection.
+- Query dictionary with match types: exact hashtag, phrase, counter-tag and reply-to-match, each reported separately.
+- Every raw response kept unchanged, and a request log with checksums and rate-limit headers, with keys removed.
+- Cleaning keeps raw, normalised and model text, merges near-duplicates with MinHash, sets reposts aside, and flags suspect accounts.
+- New `audit` command and a data-quality section in the PDF.
+- Wilson intervals on every share, keyness (log-odds with an informative Dirichlet prior), a hashtag network with Louvain communities, stance by sentiment, descriptives, an NMF topic baseline with a stability score, VADER as a sentiment fallback, and a robustness table.
+- Two-coder validation: `sample`, `agree` (Cohen's kappa, Krippendorff's alpha) and `score` (macro-F1, per-class scores, corrected shares with bootstrap intervals, and query precision for relevance).
+- New `purge` command for retention rules and deletion requests.
+- Reproducibility record: package versions, models, seeds and the script's checksum.
+- Removed: importing personal data exports and OCR of personal media. The skill now studies public posts only.
+
+## 1.0.0
+
+- First release: Bluesky, YouTube, Reddit, Threads, Instagram, GDELT, the Guardian, NYT Article Search and RSS feeds, with sentiment, emotion, stance, topics, word networks and a newsroom-style blog in one PDF.

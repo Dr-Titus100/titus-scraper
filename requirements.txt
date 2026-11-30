@@ -1,0 +1,30 @@
+# Core: collection, cleaning, audit, lexical analysis, NMF topics, validation, PDF
+pandas>=2.1
+pyarrow>=14
+numpy>=1.26
+requests>=2.31
+networkx>=3.2
+matplotlib>=3.8
+wordcloud>=1.9
+scikit-learn>=1.4
+lingua-language-detector>=2.0
+reportlab>=4.0
+
+# Optional: better article text from fetch-text
+trafilatura>=1.8
+
+# Optional: sentiment without the large models
+vaderSentiment>=3.3
+
+# Optional: transformer models (sentiment, emotion, stance, BERTopic, entities)
+# torch
+# transformers>=4.40
+# sentence-transformers>=2.7
+# bertopic>=0.16
+# spacy>=3.7   then: python -m spacy download en_core_web_sm
+
+# Optional: Reddit
+# praw>=7.7
+
+# Optional: video transcription (English only, with your approval). Also needs ffmpeg.
+# faster-whisper>=1.0

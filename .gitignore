@@ -1,0 +1,17 @@
+# Study data stays on your own computer: never publish collected posts or articles
+runs/
+selftest/
+selftest-run/
+*.parquet
+*.jsonl
+raw_responses/
+outputs/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# OS
+.DS_Store

@@ -1,0 +1,30 @@
+name: selftest
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+
+jobs:
+  selftest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install packages
+        run: pip install -r requirements.txt pypdf
+      - name: Check the script is plain ASCII
+        run: "! LC_ALL=C grep -n '[^ -~]' scripts/titus_scraper.py"
+      - name: Run the self-test (canned web responses and synthetic data, no network calls)
+        run: python scripts/titus_scraper.py selftest --data selftest-run
+      - name: Keep the sample PDFs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selftest-pdfs
+          path: selftest-run/**/report*.pdf
+          if-no-files-found: ignore

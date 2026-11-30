@@ -1,0 +1,97 @@
+# titus-scraper
+
+titus-scraper is a skill for Claude, and a command-line tool for anyone, that studies a hashtag, a topic or a public account across public social posts and news, or compares two to four topics side by side. Give it `#BlackLivesMatter`, a list of spellings such as `#MakeAmericaGreatAgain,#MAGA,#maga`, "Make America Great Again" or `user@mastodon.social`, and it collects public posts and articles through official APIs, feeds and sitemaps, audits the data, analyses the text, and produces one PDF: a news-style blog post on what people said and what the news reported, with seven key figures, every important finding and the ten most relevant sources. The full analysis report behind it is added on request (`report --full`).
+
+It reads public material only, through the routes each source offers for machines. It never logs in on anyone's behalf, gets around a paywall, a rate limit or a block, or uses scraping tools that break a platform's terms.
+
+## Sources
+
+| Kind | Sources |
+|---|---|
+| Social | Bluesky, Mastodon (several servers), YouTube, Reddit, Threads, Instagram |
+| News APIs | GDELT, the Guardian (full text), The New York Times (Article Search and Archive API, metadata only) |
+| World news | about 170 English-language outlets in every region through their public sitemaps and feeds, with no key (GhanaWeb, TV3 News, The New York Times, BBC News, Al Jazeera, Punch, The Hindu, ABC Australia and more), plus any site with `--site` |
+| Blogs | Medium and WordPress.com tag feeds built from the query, and any RSS or Atom feed: personal sites, Medium authors, Substack |
+
+Article text from news sites comes through `fetch-text`, for domains you allow after reading their terms. Each page is checked against robots.txt and for paywalls, requests to a site are at least 10 seconds apart, and a block stops all requests to that site.
+
+Sources that need a key or login are skipped when the key is missing, and the run carries on with the open sources. `access_report.md` lists each skipped source, why, and how to add the key. X, LinkedIn, Facebook and TikTok have no free official route to public posts, so they are left out and the report says so.
+
+## What the analysis covers
+
+- A written protocol and source registry before collection (`init`)
+- A query dictionary that keeps exact hashtags, phrases and counter-tags apart, so results can be reported per match type. One topic can take many hashtags in any case (`#MAGA`, `#maga`, `#MakeAmericaGreatAgain`), merged case-insensitively
+- `compare` for two to four topics: volume and peaks, tone and stance side by side with 95% intervals for each difference, distinctive words, and overlap (shared posts, accounts active on both, shared hashtags), in one PDF with a comparison post
+- Every raw response kept unchanged, and a request log with checksums and no secrets
+- Cleaning that keeps raw, normalised and model versions of the text, merges exact and near-duplicates (MinHash), sets reposts aside and flags suspect accounts
+- A data-quality audit before any model runs: exclusions per source, gaps, failed requests, account and outlet concentration, source overlap
+- Sentiment, emotion and stance with 95% intervals, topics (BERTopic plus an NMF baseline with a stability score), keyness, word and hashtag networks, entities and descriptives
+- Main headlines: the stories the most outlets ran, grouped across outlets, with links
+- A directed word network built from all the collected text: arrows show which words follow which, and line width shows how often
+- English video transcripts (with your approval, on your own computer) added to their posts before analysis
+- A PDF that holds the blog post by default, with seven key figures and their explanations (posts over time, an oval word cloud, the most used words, the word network, the hashtag network, the tone of coverage by platform and sentiment over time) and the 10 most relevant sources linked. `report --full` adds the analysis report, and `--max-sources` changes the number of sources
+- Robustness checks that recompute the headline numbers on other reasonable versions of the data
+- Two-coder validation with Cohen's kappa, Krippendorff's alpha, macro-F1, per-class scores and error-corrected shares
+- `purge` for platform retention rules and deletion requests
+
+## Install
+
+As a Claude skill: download `titus-scraper.zip` from the [releases page](https://github.com/Dr-Titus100/titus-scraper/releases) and upload it in Claude's skills settings. Then ask Claude, for example, "Use titus-scraper to study #BlackLivesMatter on Bluesky, Mastodon, GDELT and GhanaWeb over the last six months".
+
+As a command-line tool:
+
+```bash
+pip install -r requirements.txt
+python scripts/titus_scraper.py selftest --data runs/selftest
+```
+
+The self-test runs every collector against canned responses and every offline step on synthetic data, and writes a sample PDF. The transformer models are optional. Without them the tool still runs the lexical analysis, VADER sentiment (if installed) and NMF topics.
+
+## A study from start to finish
+
+```bash
+export TITUS_SCRAPER_CONTACT="you@example.org"   # identifies your requests to sites
+Q=(--type hashtag --value BlackLivesMatter --alias "#BLM" --counter "#AllLivesMatter" --exclude "bureau of land management")
+
+python scripts/titus_scraper.py init     "${Q[@]}" --platforms bluesky,mastodon,gdelt,guardian,sitemaps --site ghanaweb.com --data runs/blm
+python scripts/titus_scraper.py collect  "${Q[@]}" --platforms bluesky,mastodon,gdelt,guardian,sitemaps --site ghanaweb.com \
+                                            --since 2026-05-01 --until 2026-11-01 --data runs/blm
+python scripts/titus_scraper.py audit    "${Q[@]}" --since 2026-05-01 --until 2026-11-01 --data runs/blm
+python scripts/titus_scraper.py analyze  "${Q[@]}" --since 2026-05-01 --until 2026-11-01 --stance-target "the Black Lives Matter movement" --data runs/blm
+python scripts/titus_scraper.py digest   --data runs/blm
+python scripts/titus_scraper.py sample   --data runs/blm --tasks stance,sentiment --n 300   # two people label, then:
+python scripts/titus_scraper.py agree    --data runs/blm --tasks stance,sentiment
+python scripts/titus_scraper.py score    --data runs/blm --tasks stance,sentiment
+python scripts/titus_scraper.py report   --data runs/blm --blog runs/blm/outputs/blog.md
+```
+
+To compare two topics, run the steps above for each topic in its own folder with the same window and sources, then:
+
+```bash
+python scripts/titus_scraper.py compare --runs runs/blm runs/maga --labels "Black Lives Matter" "Make America Great Again" --data runs/blm-vs-maga
+python scripts/titus_scraper.py report  --data runs/blm-vs-maga --blog runs/blm-vs-maga/outputs/blog.md
+```
+
+With Claude, the skill writes `blog.md` itself after reading the material. Without Claude, write it yourself from `reading_packet.md`, `audit.md` and `summary.json`. `SKILL.md` describes the newsroom approach the skill follows.
+
+## Keys
+
+Set these as environment variables for the sources you use: `BSKY_HANDLE` and `BSKY_APP_PASSWORD`, `YOUTUBE_API_KEY`, `GUARDIAN_API_KEY`, `NYT_API_KEY`, `REDDIT_CLIENT_ID` and `REDDIT_CLIENT_SECRET`, `THREADS_ACCESS_TOKEN`, `IG_USER_ID` and `IG_ACCESS_TOKEN`. Mastodon, GDELT, feeds and sitemaps need none. `python scripts/titus_scraper.py check` shows which sources are ready.
+
+## Using it responsibly
+
+Read `references/ethics.md` before publishing. In short: lead with aggregates, name and quote public figures and organisations but not ordinary users, never publish the raw dataset, honour deletion requests with `purge`, and follow each source's terms. Platform rules change often, so check each source's terms before each study and record the check in `sources.csv`.
+
+## Files
+
+```
+SKILL.md                 the skill's instructions for Claude
+scripts/titus_scraper.py the tool, one Python file
+references/              protocol, sources, methods, validation, ethics
+requirements.txt
+LICENSE                  MIT
+```
+
+## Licence
+
+MIT. See `LICENSE`.

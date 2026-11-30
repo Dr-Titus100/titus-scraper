@@ -1,0 +1,304 @@
+---
+name: titus-scraper
+description: Studies a hashtag (or several spellings of one, such as #MAGA and #MakeAmericaGreatAgain), a topic sentence or a public account, or compares two to four topics such as Black Lives Matter and Make America Great Again, across public social posts (Bluesky, Mastodon, YouTube, Reddit, Threads), English-language news sites in every country (GhanaWeb, TV3, The New York Times, BBC, Al Jazeera and about 170 more, plus any public site), blogs and GDELT, through official APIs, feeds, sitemaps and public pages. Sources that need a key or login are skipped and explained, English videos can be transcribed with approval, and the report lists the ten most relevant sources with links, the main headlines and a directed word network. It writes a study protocol, keeps raw responses and a request log, audits data quality, runs sentiment, emotion, stance, topic, keyness and network analysis with intervals and robustness checks, supports two-coder validation, and writes a news-style blog post with its key figures and every important finding in one PDF (the full analysis report is added on request), or a blog post comparing the topics. Use for social listening, opinion or media analysis, scraping or monitoring public posts or news, or a blog post or report built from them, even if no PDF or platform is named.
+---
+
+# titus-scraper
+
+This skill turns a hashtag (with all its spellings), a topic sentence or a public account into one PDF, built from public social posts, news sites around the world and blogs. It can also study two to four topics side by side and write one post that compares them (see "Comparing two topics" below). Part 1 is a news-style blog post that tells general and technical readers what people said and what the news reported. It carries every important finding and seven key figures with explanations, and it is the whole PDF unless the user asks for more. Part 2, the analysis report with the data-quality audit, intervals, robustness checks and validation, is added only when the user asks for it. Everything runs through `titus_scraper.py`, a single Python file at `scripts/titus_scraper.py` in this skill's folder.
+
+Two rules decide what is possible, and the skill keeps to both:
+
+1. **Public material only, through routes the source offers for machines:** official APIs, RSS or Atom feeds, and sitemaps. Nothing behind a login, a paywall or a CAPTCHA. No scraping tools that break a platform's terms (snscrape, twscrape, Instaloader, Apify actors and similar), no rotating IP addresses or user agents, no browser automation to get around a block.
+2. **Free by default.** Paid API tiers only when the user says so.
+3. **Skip what needs a key, and say so.** When a source needs an API key, a login or an approval that the user hasn't set up, the run skips it and carries on with the open sources: news sites, blogs, GDELT and Mastodon need nothing. At the end, tell the user which sources were skipped, why, and how to add access. `access_report.md` in the run folder has all three for each source.
+
+When a source can't be reached under these rules, the report says so instead of filling the gap. The reference files hold the detail. Read each one when its step comes up:
+
+| File | Read it when |
+|---|---|
+| `references/protocol.md` | writing the protocol, the query dictionary and the pilot (Step 2) |
+| `references/sources.md` | choosing sources, and whenever a source fails (Steps 1, 3, 4) |
+| `references/methods.md` | reading the audit and the analysis outputs (Steps 6 to 8) |
+| `references/validation.md` | the codebook and the two-coder check (Step 8) |
+| `references/ethics.md` | before quoting anyone, publishing, or handling a deletion request (Steps 9 and 11) |
+
+## Step 1. Pin down the request
+
+Ask only for what the user hasn't already said, in one short message:
+
+1. **The query.** A hashtag (`BlackLivesMatter`), a list of hashtags for the same topic (`#MakeAmericaGreatAgain,#MAGA,#maga`), a topic sentence (`Make America Great Again`), or an account with its platform (`user@mastodon.social`, a Bluesky handle, a YouTube @handle). For a hashtag or topic, ask which variants count (`#BLM`), which opposing tags to track separately (`#AllLivesMatter`), and which phrases mark a false match ("Bureau of Land Management"). Don't invent variants yourself. A wrong one pulls in unrelated posts. If the user names two topics to compare, collect each one as its own study and follow "Comparing two topics".
+2. **The question.** What the user wants to learn, and whether the claim is about the collected posts only (the default) or a wider population, which needs a stronger design.
+3. **The window.** Default to the last 12 months. Most search APIs reach back weeks or months, so a long window makes the sample uneven.
+4. **The sources.** Default to every source. The `news` source reads about 170 English-language outlets in every region (GhanaWeb, TV3 News and MyJoyOnline in Ghana, The New York Times and AP in the United States, BBC News, Al Jazeera, and national papers from Nigeria to New Zealand). `--country` narrows it. Ask whether there are other sites, blogs, Medium authors or Substacks to add (`--site`, `--feed`). Sources that need keys are tried and skipped when the key is missing (`python titus_scraper.py check` shows which are ready).
+5. **The stance target**, phrased as something a post can support or oppose ("the Black Lives Matter movement").
+6. **The byline** for the PDF cover, if they want one.
+
+## Step 2. Write the protocol before collecting
+
+```bash
+python titus_scraper.py init --type hashtag --value BlackLivesMatter --alias "#BLM" --counter "#AllLivesMatter" \
+  --exclude "bureau of land management" --platforms bluesky,mastodon,youtube,gdelt,guardian,nytimes,sitemaps \
+  --site ghanaweb.com --since 2025-11-18 --until 2026-11-18 --data runs/blm
+```
+
+It writes two files into the run folder:
+
+- `protocol.md`: the question, scope, query dictionary (exact hashtags, phrases, counter-tags and exclusions, each with its match type), definitions, cleaning rules, validation plan, retention and quoting rules, and known gaps. Fill in the blanks with the user. When a rule changes later, add a dated line under "Changes" instead of rewriting the old rule.
+- `sources.csv`: the source registry. One row per source, with the terms and robots.txt links, the API docs, and blank columns for the date checked, the allowed fields, limits, retention rule and the decision. A source without a "yes" decision stays out. If the terms are unclear, leave the source out.
+
+Then run a pilot: collect with `--limit 200`, run `audit`, and check relevance by hand on at least 200 items with `sample --tasks relevance` (Step 8 explains the sheets). Revise the aliases and exclusions until precision is acceptable (about 80% or more relevant), and record the result in the protocol. `references/protocol.md` covers query design for hashtags, topics and accounts.
+
+## Step 3. Set up
+
+1. Copy `scripts/titus_scraper.py` into the working folder, so the commands below run as written. Don't edit or retype it. It is plain ASCII on purpose, with special characters written as `\u` escapes.
+2. Install what the run needs:
+   - Always: `pip install pandas pyarrow numpy requests networkx matplotlib wordcloud scikit-learn lingua-language-detector reportlab`
+   - Better article text: `pip install trafilatura`. Sentiment without the large models: `pip install vaderSentiment`.
+   - Models: `pip install torch transformers sentence-transformers bertopic spacy`, then `python -m spacy download en_core_web_sm`. Reddit: `pip install praw`.
+3. Run `python titus_scraper.py selftest --data runs/selftest`. It tests every collector against canned web responses, runs every offline step on synthetic data, and writes a sample PDF. Fix any failure before collecting real data.
+4. Keys go in environment variables: `BSKY_HANDLE`, `BSKY_APP_PASSWORD`, `YOUTUBE_API_KEY`, `GUARDIAN_API_KEY`, `NYT_API_KEY`, `THREADS_ACCESS_TOKEN`, `IG_USER_ID`, `IG_ACCESS_TOKEN`, `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET`, `REDDIT_USER_AGENT`, and optionally `REDDIT_SUBREDDITS`, `FEED_URLS` and `MASTODON_SERVERS` (comma-separated). Set `TITUS_SCRAPER_CONTACT` to an email or web address, so every request says who is asking. Never print key values or write them into reports. The request log replaces them with `REDACTED`.
+
+## Step 4. Collect
+
+One run folder per study, such as `runs/blm`.
+
+```bash
+python titus_scraper.py collect --type hashtag --value BlackLivesMatter --alias "#BLM" --counter "#AllLivesMatter" \
+  --exclude "bureau of land management" --nyt-mode archive \
+  --since 2025-11-18 --until 2026-11-18 --data runs/blm
+```
+
+Without `--platforms`, collect tries every source: `news`, `blogs`, `gdelt`, `mastodon`, `bluesky`, `youtube`, `reddit`, `guardian`, `nytimes` and `threads`, plus `feeds` and `sitemaps` when their options are given. A source whose key is missing is skipped in a second, and the others run.
+
+- **World news** (`news`) reads the public sitemaps and RSS feeds of English-language outlets in every country, about 170 in all, and keeps the headlines and summaries that match the query. It needs no key. `--country Ghana --country Nigeria` narrows it, and `--site DOMAIN` adds any other site, so any public news site or blog can be read. Sites are read in parallel (`--workers`), each one slowly, and robots.txt is checked before every file.
+- **Blogs** (`blogs`) reads Medium and WordPress.com tag feeds built from the query (`medium.com/feed/tag/blacklivesmatter`). Add individual blogs with `--feed URL`.
+- **After collecting, read `access_report.md` and tell the user** which sources were skipped, why, and how to add access: the environment variables to set, where to get each key, and how to set it on their computer. Never ask for a key in the chat.
+- `--type hashtag --value "#MakeAmericaGreatAgain,#MakeAmericanGreatAgain,#MAGA,#maga"` takes several hashtags for one topic, separated by commas or spaces. Case doesn't matter for matching, so `#MAGA`, `#maga` and `#Maga` are one tag, and the query dictionary shows each tag with the spellings given (`#maga (given as #MAGA, #maga)`). A misspelling such as `#MakeAmericanGreatAgain` stays its own tag, because it is a different string. Write each long tag in CamelCase at least once (`#MakeAmericaGreatAgain`): the words are read from the capitals, so the phrase "make america great again" is searched too. An all-lowercase or all-capitals tag gives no phrase. The first tag names the topic in the PDF.
+- `--type topic --value "Make America Great Again"` searches the exact phrase and its hashtag form. `--type user` reads one account. `references/sources.md` lists the account format each source takes.
+- **Mastodon** reads public hashtag timelines from five large servers by default and keeps one copy of each post. Pass `--mastodon-server` to choose servers. Read each server's rules first.
+- **News sitemaps** (`sitemaps` with `--site DOMAIN` or `--sitemap URL`) read the sitemaps a site lists in its robots.txt and keep headlines that match the query. This is how GhanaWeb and most national outlets without an API are covered. Every sitemap URL is checked against robots.txt first.
+- **Outlet search** (`feeds` with `--outlet NAME`, `--site DOMAIN` or `--google-news`) reads an outlet's own feed where one exists, or a Google News feed limited to that site. These items are headlines for discovery only, reaching back about 30 days.
+- **NYT**: `--nyt-mode archive` reads every article of each month in one call and matches it here with the query dictionary. It uses far fewer calls than search mode for long windows. Both modes return metadata only.
+- Every request goes to `requests.jsonl` (time, source, URL without secrets, status, bytes, SHA-256, rate-limit headers, records) and every response body to `raw_responses/<source>/`, gzipped and unchanged. Each source's run goes to `manifest.jsonl` with a status of `ok`, `not available`, `no key` or `error`. A failure on one source doesn't stop the others. Report every non-`ok` row to the user.
+- Daily limits (YouTube 100 searches, NYT 500 calls) stop a source for the day. Run again the next day into the same folder. A post collected twice keeps its newest copy.
+
+## Step 5. Fill in article text
+
+Most news items arrive as a headline or summary. `fetch-text` reads the article pages of every public news site and blog in the data:
+
+```bash
+export TITUS_SCRAPER_CONTACT="you@example.org"
+python titus_scraper.py fetch-text --data runs/blm
+```
+
+`--domains ghanaweb.com myjoyonline.com` limits it to some sites. A page is fetched only when robots.txt allows the URL, the site is not on the built-in refusal list (nytimes.com, whose terms bar automated collection, so its items stay headlines and abstracts from the NYT API), and the page is not a paywall or login wall. If a site's terms forbid automated reading, leave it out with `--domains` and record it in `sources.csv`. Requests to one site are at least 10 seconds apart, or longer when robots.txt asks. A 401, 402, 403, 429 or 451 answer stops all fetches from that domain for the run. `fetch_report.json` shows what was fetched and why the rest was skipped. Many large outlets block automated clients, and that is a finding about access to report, not a failure to work around.
+
+## Step 5b. Videos (only with the user's approval)
+
+When posts carry videos, the spoken words can join the analysis.
+
+```bash
+python titus_scraper.py audit ...                     # first, so only matching posts are listed
+python titus_scraper.py videos --data runs/blm        # lists them, downloads nothing
+```
+
+Show the user what `videos` printed: how many videos, from which platforms, that the audio is read from the public video file and transcribed on their own computer (faster-whisper, nothing sent to an outside service), and that only videos detected as English are transcribed. Ask before going further. Only if they say yes:
+
+```bash
+pip install faster-whisper            # and ffmpeg: brew install ffmpeg on a Mac
+python titus_scraper.py transcribe --data runs/blm --approved
+```
+
+The language is detected from the opening audio, and a video is transcribed only when it is English (probability 0.6 or more, `--min-language-prob`). Other languages are skipped and counted. Audio files are deleted after use. Each transcript is added to its post's text, so the models, the words, the networks, the reading packet and the blog all use it. Rerun `audit` and `analyze` afterwards. YouTube videos are not transcribed, because YouTube's terms bar downloading them. Their titles and descriptions are used instead, and the report says so. Transcripts of ordinary people follow the same quoting rules as their posts.
+
+## Step 6. Audit the data before any model
+
+```bash
+python titus_scraper.py audit --type hashtag --value BlackLivesMatter --alias "#BLM" --counter "#AllLivesMatter" \
+  --exclude "bureau of land management" --since 2025-11-18 --until 2026-11-18 --data runs/blm
+```
+
+Read `outputs/audit.md` with the user. It shows what came in from each source, what each cleaning step removed per source (empty, outside the window, off topic, reposts, exact and near-duplicates, not English), how items matched the query, missing fields, failed requests, empty days or weeks, how concentrated the data is in a few accounts or outlets, and how often different sources found the same article. Its warnings name the problems that could change a conclusion. Fix them (widen a window, rerun a failed source, tighten the query) or carry them into the report as limits. `references/methods.md` explains each part.
+
+## Step 7. Analyse
+
+```bash
+python titus_scraper.py analyze --type hashtag --value BlackLivesMatter --alias "#BLM" --counter "#AllLivesMatter" \
+  --exclude "bureau of land management" --since 2025-11-18 --until 2026-11-18 \
+  --stance-target "the Black Lives Matter movement" --data runs/blm
+```
+
+Cleaning keeps three versions of each text (raw, normalised, and one for models), merges exact duplicates and near-duplicates (MinHash, Jaccard 0.85 or more) into a copies count, sets reposts aside, keeps English, and flags suspect accounts (very high volume, link-only posts, hashtag stuffing) without dropping them. Then it runs:
+
+| Analysis | Method |
+|---|---|
+| Descriptives | unique accounts and outlets, original, reply and repost shares, engagement medians and quantiles, linked domains |
+| Sentiment | `cardiffnlp/twitter-roberta-base-sentiment-latest`, or VADER when transformers isn't installed. Shares with 95% Wilson intervals |
+| Emotion | `j-hartmann/emotion-english-distilroberta-base` |
+| Stance | zero-shot `MoritzLaurer/deberta-v3-base-zeroshot-v2.0` (favor, against, none), plus a stance by sentiment table |
+| Topics | BERTopic (200 or more posts) and an NMF baseline that always runs, refitted with three seeds to measure stability |
+| Keyness | log-odds with an informative Dirichlet prior: favor vs against, positive vs negative, each platform vs the rest, news vs social, later vs earlier half |
+| Networks | a directed word network built from all the collected text pooled together (posts, comments, headlines, articles, blogs, transcripts): an arrow A to B means B often follows A, and line width shows how often. `--network post` switches to the older same-post co-occurrence network. Plus a hashtag network with Louvain communities. Both saved as GEXF for Gephi |
+| Main headlines | headlines grouped into stories across outlets, ranked by how many outlets ran them, with links (`headlines.json`) |
+| Sources | every news article and blog post with outlet, country and link (`sources.csv`) |
+| Entities | spaCy `en_core_web_sm` |
+| Robustness | headline shares recomputed on social posts only, originals only, without suspect accounts, accounts capped at 5 posts, exact-hashtag matches only, phrase matches only, without counter-tag matches, without the top 5 outlets, and with platforms weighted equally |
+
+`--lexical-only` skips the models and still gives counts, networks, NMF topics and keyness. Use `--skip-stance` on a slow machine. Outputs land in `<data>/outputs/`. `run_meta.json` records package versions, model names, seeds and the script's SHA-256 for reproducibility.
+
+## Step 8. Validate
+
+Model labels are estimates, and stance on political topics is often wrong. Offer the user a two-coder check before writing. `references/validation.md` has the codebook template and the full procedure.
+
+```bash
+python titus_scraper.py sample --data runs/blm --tasks stance,sentiment,relevance --n 300
+# two people label validation/coder_A.csv and coder_B.csv on their own, with the codebook
+python titus_scraper.py agree --data runs/blm --tasks stance,sentiment,relevance
+# settle the blank *_gold cells in validation/adjudicate.csv together
+python titus_scraper.py score --data runs/blm --tasks stance,sentiment,relevance
+```
+
+`agree` reports Cohen's kappa and Krippendorff's alpha. `score` reports accuracy, macro-F1, per-class precision and recall, the confusion matrix, F1 by platform, and the model's shares corrected for its errors with bootstrap intervals. For relevance it reports the query's precision. The verdict decides how the blog uses each measure: usable (macro-F1 0.70 or more), weak (0.50 to 0.70, report corrected shares with a warning), or leave it out (under 0.50). If the user skips validation, the report says every model result is unvalidated.
+
+## Step 9. Report the story
+
+Write the blog post the way a news desk handles a large pile of source material. Read it, find the stories, check them against the data, then write for the public. The post is a full synthesis of what people said and what the news reported, and the numbers and charts are the evidence behind it.
+
+### 9a. Read before you count
+
+Run `python titus_scraper.py digest --data runs/blm`. It writes `outputs/reading_packet.md`: the main headlines (stories grouped across outlets, with links), the strongest word flows, the posts with video transcripts, the news coverage in date order, each platform's most-engaged posts plus a random sample spread across the months, the five busiest weeks with their top posts, and a sample from each BERTopic topic when it ran. Read all of it before opening `summary.json`. Reading first keeps the numbers from steering what you notice, and it is the only way to learn what people actually argued.
+
+Keep notes in `outputs/notes.md`: storylines (with two or three example URLs each), news pegs with dates, the public figures, organisations and outlets that drove the conversation, the strongest version of each position in its own words, factual claims to check against the coverage, and surprises and gaps.
+
+### 9b. Check the reading against the data
+
+Open `audit.md`, `summary.json`, `descriptives.json`, `keyness.json`, `robustness.csv`, the topic tables and any `validation/validation_*.json`. For each storyline, find the number that sizes it: its topic share, the count of posts that use its key terms, its peak weeks, its stance or sentiment per platform with the interval. Shrink or drop a storyline the data shows to be small. Look for large topics, keyness words, hashtag communities or entities the notes missed, and read posts from them before writing. A finding that flips between rows of `robustness.csv` is reported as fragile or left out. Where a careful reading of a sample and a model disagree, trust the reading, say so, and point to the Validation section.
+
+The post counts as comprehensive when every storyline, topic or news peg that covers roughly 5% of posts or more appears in it, or is left out on purpose with the reason in the notes.
+
+### 9c. Write it like a news report
+
+Write `<data>/outputs/blog.md` for a general reader, with a short closing section for technical readers. Aim for 1,500 to 3,000 words, in this order:
+
+1. **Headline.** The main finding, specific and factual.
+2. **Lede.** One or two sentences with the most newsworthy finding: what happened, where, when and how much.
+3. **Nut graf.** The question, the sources, the dates, the number of items collected and kept, and that it is a sample.
+4. **The main headlines.** The stories the most outlets ran (`headlines.json`), in order of coverage, each with the outlets, the countries, the dates and a link to the outlets' own pages. Say how posts reacted to each one.
+5. **The storylines.** One section each, largest first: what people are saying, how big it is, how it differs by platform, the news event it tracked, representative voices, and the figure that shows it best.
+6. **What the news reported.** The major reports, how outlets in different countries framed them, and how posts picked them up, ignored them or pushed back.
+7. **How the words connect.** Two or three of the strongest arrows in the word network and what they show about how people talk, checked against posts.
+8. **Where people stand.** Stance, sentiment and emotion by platform with intervals, the validation scores or corrected shares, and how they moved over time.
+9. **How solid this is.** The robustness checks that held and the ones that didn't, and the audit's warnings that matter.
+10. **What's missing.** Sources the sample doesn't cover and why (including those skipped for want of a key, from `access_report.md`), voices that are thin in it, and what the data can't answer.
+11. **How this was done.** Sources, how "public" was defined in practice, the query dictionary, cleaning, video transcription if it ran, models and validation.
+12. **Sources.** At most 10 entries, as `- Outlet, "Headline", date. [link](https://...)`: the ten most relevant, unless the user asks for more or for all of them. Most relevant means the reports the post leans on hardest, then the ones that name the query in the headline and belong to stories several outlets ran, one per outlet where possible. `outputs/sources.csv` keeps the full list.
+
+Link every news report and public statement where the post cites it, with a Markdown link to the outlet's own page (never a Google News redirect). Inline links in the text can go beyond the ten, but the Sources list stops at ten.
+
+**Part 1 carries every important finding.** The PDF holds only Part 1 unless the user asks for the analysis report, so nothing important may live only in Part 2. Before building the PDF, check that the post states each of these where it applies: the size of the sample (collected and kept, per source), the main headlines, every storyline of about 5% or more, sentiment, emotion and stance with their intervals and how they moved over time, the strongest word flows and hashtag groups, what the robustness checks and validation showed (or that nothing was validated by hand), the audit's warnings that change how to read a number (for example, a few outlets supplying most items), and the sources that couldn't be used.
+
+**Seven figures always appear in Part 1, each with a caption and an explanation.** They are `volume` (posts per day, week or month), `wordcloud` (an oval word cloud), `top_terms` (the most used words, counted as the number of posts and articles that use each one), `network` (the word network), `hashtags` (the hashtag network map), `sentiment` (the tone of coverage: the share of negative, neutral and positive items on each platform) and `sentiment_time` (mean sentiment over time). Both time charts use the same bins: by day for windows under three weeks, by week up to about six months, by month beyond that. Place each one in the post where it supports the story, as `{{figure:NAME|caption}}`, followed by a paragraph on what it shows in this data, with its numbers: the peaks and the events behind them for `volume`, the strongest links for `network`, and the shares per platform with intervals for `sentiment`. The PDF builder adds a plain explanation built from the data under each of them, and it adds any of the seven the post didn't place in a "Key figures" section after the post, so they are never missing.
+
+The PDF builder reads a small Markdown subset: `#`, `##` and `###` headings, paragraphs, `- ` bullets, `**bold**`, `*italic*`, `` `code` `` and `[text](https://...)` links. Place figures on their own line as `{{figure:NAME|Caption}}`. The names are `volume`, `sentiment`, `sentiment_time` (`weekly_sentiment` also works), `emotion`, `stance`, `wordcloud`, `top_terms`, `network` and `hashtags`. In a comparison, add `compare_volume`, `compare_sentiment` and `compare_stance`, and use `t1.NAME` and `t2.NAME` for each topic's own figures (`t2.wordcloud`), numbered in the order of `--runs`.
+
+Newsroom standards, and the reasons for them:
+
+- **Every report is linked.** A reader should be able to click through to each article the post relies on.
+- **Every number traces to an output file.** `summary.json`, `descriptives.json` and the other outputs hold the same numbers, so a mismatch is visible.
+- **Bounded claims.** Write "among the 12,400 public posts that Bluesky and Mastodon search returned for #BlackLivesMatter between ... and ...", never "Americans think". Give intervals for shares.
+- **Attribute everything.** Keep what people claimed apart from what is verified. A false claim that spread is part of the story, so report that it spread and what the coverage shows, and never repeat it as fact.
+- **Fair and proportional.** Give each side's strongest argument in its own terms, with space in proportion to its share of the sample.
+- **Per platform first.** Each platform has its own audience and search ranking. Say when a pooled number weights platforms equally.
+- **Protect ordinary users.** Name and quote public figures, organisations and outlets with a link. Paraphrase ordinary users and leave out their names, because a verbatim quote can be searched back to its author. `references/ethics.md` has the full rules.
+- **Write plainly.** Short sentences, concrete nouns, active verbs. If the titus-humanizer skill is available, follow it. If it isn't, follow whatever other humanizer or house-style skill is installed. If neither is available, avoid em dashes, semicolons, "not X but Y" framing, slogans and filler words such as "delve", "pivotal" or "landscape".
+
+## Step 10. Build and check the PDF
+
+```bash
+python titus_scraper.py report --data runs/blm --blog runs/blm/outputs/blog.md \
+  --title "The headline from blog.md" --author "Name" --out runs/blm/outputs/report.pdf
+```
+
+By default the PDF holds the cover and Part 1: the blog post, the seven key figures with explanations, a short "About the data" note (items kept per source and the sources the run couldn't use) and the sources, at most 10, ranked by relevance. Add `--full` when the user asks for the analysis report, and `--max-sources N` when they want a different number of sources (`0` lists them all). When the coverage names private people (an accuser, a suspect, a relative), add `--hide-word "Their Name"` for each one, so their names stay out of the word cloud, the word lists and the networks as well as the post.
+
+Part 2, when added, holds the query dictionary and collection runs, the data-quality audit, the main headlines with links, descriptives, sentiment, emotion and stance with intervals, stance by sentiment, robustness, topics with stability, words and keyness, hashtags, entities, validation, methods and limits (with the sources the run couldn't use and how to add them), reproducibility, and a Sources section listing every outlet and article with links. Sections without data are skipped or say why they're empty.
+
+Render a few pages to images (`pdftoppm -r 60 -png report.pdf page`) and look at them. Check for empty figures, cut-off tables, all seven key figures with their captions and explanations, no more than 10 sources unless asked, and numbers in the blog that disagree with the output files. Then give the user the PDF path and two or three lines on the main finding and the biggest limit.
+
+## Step 11. Keep, share and delete data responsibly
+
+- Never publish the raw dataset or the run folder. Share the code, the protocol, the query dictionary and aggregate tables.
+- YouTube's developer policies limit how long API data may be kept. Run `python titus_scraper.py purge --data runs/blm --platform youtube --older-than-days 30` on the schedule they set, then rerun `analyze` and `report`.
+- A deletion request: `python titus_scraper.py purge --data runs/blm --author HANDLE`, then rerun `analyze` and `report`.
+
+## Comparing two topics
+
+Use this when the user wants two to four topics side by side, such as Black Lives Matter and Make America Great Again. Each topic is a full study of its own, and `compare` sets them next to each other.
+
+1. **One run folder per topic, the same settings for all.** Use the same sources, window, cleaning options and models for every topic, or the comparison measures your choices instead of the conversation. Write the stance target for each topic in its own terms ("the Black Lives Matter movement", "the Make America Great Again movement").
+
+```bash
+W=(--since 2025-11-18 --until 2026-11-18)
+P=(--platforms bluesky,mastodon,youtube,gdelt,guardian,nytimes)
+BLM=(--type hashtag --value "#BlackLivesMatter,#BLM" --counter "#AllLivesMatter" --exclude "bureau of land management")
+MAGA=(--type hashtag --value "#MakeAmericaGreatAgain,#MAGA,#maga")
+python titus_scraper.py init    "${BLM[@]}" "${P[@]}" "${W[@]}" --data runs/blm
+python titus_scraper.py collect "${BLM[@]}" "${P[@]}" "${W[@]}" --data runs/blm
+python titus_scraper.py audit   "${BLM[@]}" "${W[@]}" --data runs/blm
+python titus_scraper.py init    "${MAGA[@]}" "${P[@]}" "${W[@]}" --data runs/maga
+python titus_scraper.py collect "${MAGA[@]}" "${P[@]}" "${W[@]}" --data runs/maga
+python titus_scraper.py audit   "${MAGA[@]}" "${W[@]}" --data runs/maga
+python titus_scraper.py analyze "${BLM[@]}"  "${W[@]}" --stance-target "the Black Lives Matter movement" --data runs/blm
+python titus_scraper.py analyze "${MAGA[@]}" "${W[@]}" --stance-target "the Make America Great Again movement" --data runs/maga
+python titus_scraper.py digest --data runs/blm && python titus_scraper.py digest --data runs/maga
+```
+
+2. **Audit both.** Read both `audit.md` files. A warning in one topic and not the other (an empty month, one account writing half the posts, a source that failed) can create a difference by itself. Fix it or carry it into the post. If validation is planned, validate each topic with its own codebook (Step 8), since a model can be accurate on one topic and poor on the other.
+
+3. **Compare.**
+
+```bash
+python titus_scraper.py compare --runs runs/blm runs/maga   --labels "Black Lives Matter" "Make America Great Again" --data runs/blm-vs-maga
+```
+
+It writes `runs/blm-vs-maga/outputs/comparison.md` and `comparison.json`: size and dates per topic and platform, peak weeks and how closely the two volumes move together, sentiment, stance and emotion shares side by side with the difference and its 95% interval (Newcombe's method) overall and on every platform both topics share, the words that set each topic apart (log-odds keyness with both queries' words removed), and where the topics meet: items found by both searches, how many accounts posted on both (counted, never named), how many outlets covered both, the hashtags they share, and the items that mention both.
+
+4. **Read, then write.** Read both reading packets and `comparison.md`, including the items that mention both topics, before writing. Then write `runs/blm-vs-maga/outputs/blog.md` with the same newsroom standards as Step 9, in this order:
+   1. Headline and lede on the clearest difference or the clearest overlap, with numbers.
+   2. Nut graf: both questions, the sources, the dates, the items kept per topic, and that each is a sample.
+   3. What each conversation is about, one section per topic, with its storylines in proportion to their size.
+   4. Size and timing: volume by platform and the peaks, tied to the news events behind them.
+   5. Tone and stance side by side, per platform first, with intervals. Stance is measured toward each topic's own target, so "45% favor" means support for different things. Compare how divided each conversation is, never which movement is right.
+   6. Where they meet: posts that mention both, shared hashtags, accounts active on both, and how people connect or contrast the two.
+   7. How the news covered each: which outlets, how often, and the framing.
+   8. How solid this is, what's missing, and how this was done.
+
+   A difference counts as clear only when its interval leaves out zero on the platforms that matter, and it holds in both topics' robustness tables. Pooled differences can come from the platform mix alone, so say when a difference appears overall but on no single platform. Give both movements their strongest arguments in their own words and the same standard of evidence.
+
+5. **Build the PDF on the comparison folder.**
+
+```bash
+python titus_scraper.py report --data runs/blm-vs-maga --blog runs/blm-vs-maga/outputs/blog.md --author "Name"
+```
+
+Part 1 is the comparison post, with the seven key figures for each topic. With `--full`, Part 2 follows. It opens with the comparison (what was compared, volume, tone and stance with the difference table, distinctive words, overlap), then holds each topic's full analysis report in turn.
+
+## When something fails
+
+| Symptom | Likely cause and fix |
+|---|---|
+| Bluesky 401 or 403 | Wrong handle or app password. |
+| Mastodon server skipped with 401 or 422 | That server requires login for hashtag timelines. Try other servers with `--mastodon-server`. |
+| YouTube `quotaExceeded` or the 100-search message | Daily limit reached. Run again tomorrow into the same folder. |
+| Threads returns only the user's own posts | `threads_keyword_search` isn't approved yet. Say so in the report. |
+| Reddit 401 or 403 | The app isn't approved for the Data API. |
+| GDELT returns nothing for old dates | It covers about the last 3 months. Use the Guardian, NYT archive mode or sitemaps for older news. |
+| NYT 429 or 401 | Over the per-minute or daily limit, or a wrong key. Wait and run again into the same folder. |
+| Sitemaps finds nothing | The site may list no sitemap in robots.txt. Find it in the browser (`/sitemap.xml`, `/sitemap_index.xml`, `/news-sitemap.xml`) and pass `--sitemap URL`. |
+| fetch-text skips everything | Check `fetch_report.json`: not allowed, robots.txt, paywall, or a 403. Don't work around any of them. |
+| A news site shows "nothing readable" in access_report.md | It lists no sitemap in robots.txt and announces no feed, or blocks automated readers. Find its feed or sitemap in a browser and pass `--feed URL` or `--sitemap URL`, or leave it out. |
+| `transcribe` stops with ffmpeg or faster-whisper missing | `brew install ffmpeg` (Mac) or `apt install ffmpeg`, and `pip install faster-whisper`. |
+| `compare` says to run analyze first | Each folder in `--runs` needs `outputs/posts_analyzed.parquet`. Run `analyze` on it. |
+| `No posts left after cleaning` | Read `audit.md` and `manifest.jsonl`, then loosen `--exclude`, widen the window or add aliases. |
+| Every request to a host fails | The network or a firewall blocks it. The client stops calling that host after two network failures. Run from another connection. |
