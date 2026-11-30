@@ -8,6 +8,30 @@ ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / "skills" / "titus-scraper"
 
 
+def frontmatter() -> dict:
+    """The SKILL.md header read the way a YAML parser reads it. Claude, ChatGPT and Codex parse it as YAML,
+    so a plain value is cut at " #" (a comment) and breaks at ": ". This reader follows those rules for the
+    flat key: value lines a skill header uses, so a value that a YAML parser would cut shows up shorter here."""
+    head = (SKILL / "SKILL.md").read_text(encoding="utf-8").split("---")[1]
+    out = {}
+    for line in head.strip().splitlines():
+        key, _, val = line.partition(":")
+        val = val.strip()
+        if val.startswith('"'):
+            m = re.match(r'"((?:[^"\\]|\\.)*)"\s*(#.*)?$', val)
+            assert m, f"unterminated quoted value for {key}"
+            val = m.group(1).replace('\\"', '"').replace("\\\\", "\\")
+        elif val.startswith("'"):
+            m = re.match(r"'((?:[^']|'')*)'\s*(#.*)?$", val)
+            assert m, f"unterminated quoted value for {key}"
+            val = m.group(1).replace("''", "'")
+        else:
+            val = re.split(r"\s#", val, 1)[0].rstrip()
+            assert ": " not in val, f"plain value for {key} contains ': ', which YAML can't read"
+        out[key.strip()] = val
+    return out
+
+
 class MetadataTest(unittest.TestCase):
     def test_skill_name(self):
         head = (SKILL / "SKILL.md").read_text(encoding="utf-8").split("---")[1]
@@ -17,12 +41,19 @@ class MetadataTest(unittest.TestCase):
     def test_frontmatter_fits_the_agent_skills_limits(self):
         # The open Agent Skills format, used by Claude, ChatGPT and Codex, allows a name of up to 64 characters
         # and a description of up to 1,024. Longer ones can be rejected on upload.
-        head = (SKILL / "SKILL.md").read_text(encoding="utf-8").split("---")[1]
-        name = re.search(r"(?m)^name: *(.+?) *$", head).group(1)
-        desc = re.search(r"(?m)^description: *(.+?) *$", head).group(1)
+        fm = frontmatter()
+        name, desc = fm["name"], fm["description"]
         self.assertLessEqual(len(name), 64)
         self.assertLessEqual(len(desc), 1024, f"description is {len(desc)} characters")
         self.assertRegex(name, r"^[a-z0-9]+(-[a-z0-9]+)*$")
+
+    def test_description_survives_yaml_parsing(self):
+        # A plain description with " #" in it (such as "#MAGA") is cut there, because YAML reads the rest as a
+        # comment. Quoting the value keeps it whole. Check that the parsed description is the full sentence.
+        desc = frontmatter()["description"]
+        self.assertGreater(len(desc), 400, f"description parsed as only {desc!r}")
+        self.assertTrue(desc.endswith("."), f"description parsed as {desc[-80:]!r}")
+        self.assertIn("#MAGA", desc)
 
     def test_versions_agree(self):
         script = (SKILL / "scripts" / "titus_scraper.py").read_text(encoding="utf-8")

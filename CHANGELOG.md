@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- The SKILL.md description is shorter (1,306 characters down to 902), so it fits the open Agent Skills limit that Claude, ChatGPT and Codex use. A test checks the limit.
+- Shortened the summary at the top of SKILL.md from 1,306 to 907 characters. Claude, ChatGPT and Codex follow the open Agent Skills format, which allows at most 1,024, so a longer summary could stop the skill from loading. A test now fails if it grows past that.
+- The summary at the top of SKILL.md is now in quotes. Before, the `#` in `#MAGA` started a YAML comment, so anything reading the header (GitHub, and likely Claude, ChatGPT and Codex) got only its first few words: "Studies a hashtag (or several spellings of one, such as". Every earlier version had this problem. A test now checks that the full summary survives parsing.
 - The README explains how to install the skill in ChatGPT and Codex, as well as Claude and Claude Code.
 - `environment.yml` for conda users, with the same packages as `requirements.txt`. The README explains both ways to install.
 - CI also builds the conda environment and runs the self-test in it.
