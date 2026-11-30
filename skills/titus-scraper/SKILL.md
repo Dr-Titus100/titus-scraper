@@ -1,11 +1,11 @@
 ---
 name: titus-scraper
-description: "Studies a hashtag (or several spellings of one, such as #MAGA and #MakeAmericaGreatAgain), a topic or a public account, or compares two to four topics, across public social posts (Bluesky, Mastodon, YouTube, Reddit, Threads), about 170 English-language news sites worldwide, blogs and GDELT, through official APIs, feeds and sitemaps. It skips and explains sources that need a key. It writes a study protocol, keeps a request log, audits data quality, runs sentiment, stance, topic, keyness and network analysis with intervals and robustness checks, and writes a news-style blog post with seven key figures, every important finding and the ten most relevant sources in one PDF, adding the full analysis report on request. Use for social listening, opinion or media analysis, scraping or monitoring public posts or news, or a report or blog post built from them, even if the request names no PDF or platform."
+description: "Studies a hashtag (or several spellings of one, such as #MAGA and #MakeAmericaGreatAgain), a topic or a public account, or compares two to four topics, across public social posts (Bluesky, Mastodon, YouTube, Reddit, Threads), about 170 English-language news sites worldwide, blogs and GDELT, through official APIs, feeds and sitemaps. It skips and explains sources that need a key. It writes a study protocol, keeps a request log, audits data quality, runs sentiment, stance, topic, keyness and network analysis with intervals and robustness checks, and writes a news-style blog post with seven key figures, every important finding and the ten most relevant sources in one PDF (or Word, Markdown or HTML on request), adding the full analysis report on request. Use for social listening, opinion or media analysis, scraping or monitoring public posts or news, or a report or blog post built from them, even if the request names no PDF or platform."
 ---
 
 # titus-scraper
 
-This skill turns a hashtag (with all its spellings), a topic sentence or a public account into one PDF, built from public social posts, news sites around the world and blogs. It can also study two to four topics side by side and write one post that compares them (see "Comparing two topics" below). Part 1 is a news-style blog post that tells general and technical readers what people said and what the news reported. It carries every important finding and seven key figures with explanations, and it is the whole PDF unless the user asks for more. The builder adds Part 2, the analysis report with the data-quality audit, intervals, robustness checks and validation, only when the user asks for it. Everything runs through `titus_scraper.py`, a single Python file at `scripts/titus_scraper.py` in this skill's folder.
+This skill turns a hashtag (with all its spellings), a topic sentence or a public account into one report, built from public social posts, news sites around the world and blogs. The report is a PDF by default, and the user can ask for Microsoft Word (.docx), Markdown (.md) or HTML instead, or several at once. It can also study two to four topics side by side and write one post that compares them (see "Comparing two topics" below). Part 1 is a news-style blog post that tells general and technical readers what people said and what the news reported. It carries every important finding and seven key figures with explanations, and it is the whole PDF unless the user asks for more. The builder adds Part 2, the analysis report with the data-quality audit, intervals, robustness checks and validation, only when the user asks for it. Everything runs through `titus_scraper.py`, a single Python file at `scripts/titus_scraper.py` in this skill's folder.
 
 Two rules decide what is possible, and the skill keeps to both:
 
@@ -32,7 +32,8 @@ Ask only for what the user hasn't already said, in one short message:
 3. **The window.** Default to the last 12 months. Most search APIs reach back weeks or months, so a long window makes the sample uneven.
 4. **The sources.** Default to every source. The `news` source reads about 170 English-language outlets in every region (GhanaWeb, TV3 News and MyJoyOnline in Ghana, The New York Times and AP in the United States, BBC News, Al Jazeera, and national papers from Nigeria to New Zealand). `--country` narrows it. Ask whether there are other sites, blogs, Medium authors or Substacks to add (`--site`, `--feed`). The run tries sources that need keys and skips any whose key is missing (`python titus_scraper.py check` shows which are ready).
 5. **The stance target**, phrased as something a post can support or oppose ("the Black Lives Matter movement").
-6. **The byline** for the PDF cover, if they want one.
+6. **The byline** for the cover, if they want one.
+7. **The file format.** PDF unless the user names another. The report can also be Microsoft Word (`docx`), Markdown (`md`) or a single self-contained web page (`html`), or several at once (`--format pdf,docx`). For any other format, such as OpenDocument (.odt), EPUB or RTF, write the .docx or .md and convert it with pandoc or LibreOffice when one is installed, and say which tool did the conversion.
 
 ## Step 2. Write the protocol before collecting
 
@@ -213,18 +214,20 @@ Newsroom standards, and the reasons for them:
 - **Protect ordinary users.** Name and quote public figures, organisations and outlets with a link. Paraphrase ordinary users and leave out their names, because anyone can search a verbatim quote back to its author. `references/ethics.md` has the full rules.
 - **Write plainly.** Short sentences, concrete nouns, active verbs. If the titus-humanizer skill is available, follow it. If it isn't, follow whatever other humanizer or house-style skill the user has. If neither is available, avoid em dashes, semicolons, "not X but Y" framing, slogans and filler words such as "delve", "pivotal" or "landscape".
 
-## Step 10. Build and check the PDF
+## Step 10. Build and check the report
 
 ```bash
 python titus_scraper.py report --data runs/blm --blog runs/blm/outputs/blog.md \
   --title "The headline from blog.md" --author "Name" --out runs/blm/outputs/report.pdf
 ```
 
-By default the PDF holds the cover and Part 1: the blog post, the seven key figures with explanations, a short "About the data" note (items kept per source and the sources the run couldn't use) and the sources, at most 10, ranked by relevance. Add `--full` when the user asks for the analysis report, and `--max-sources N` when they want a different number of sources (`0` lists them all). When the coverage names private people (an accuser, a suspect, a relative), add `--hide-word "Their Name"` for each one, so their names stay out of the word cloud, the word lists and the networks as well as the post.
+`--format` picks the file type: `pdf` (the default), `docx` for Microsoft Word, `md` for Markdown, or `html` for one self-contained web page. Name several to get several files, for example `--format pdf,docx` writes `report.pdf` and `report.docx`. Every format holds the same Part 1: the post, the seven key figures with captions and explanations, "About the data" and the capped sources. The Markdown file links its figures from a `report_files` folder next to it, so share the two together. The HTML file embeds its figures, so it works on its own. Word documents need `python-docx` (in `requirements.txt`).
+
+By default the report holds the cover and Part 1: the blog post, the seven key figures with explanations, a short "About the data" note (items kept per source and the sources the run couldn't use) and the sources, at most 10, ranked by relevance. Add `--full` when the user asks for the analysis report. Part 2 exists only as a PDF, so `--full` with another format also writes the PDF. Add `--max-sources N` when they want a different number of sources (`0` lists them all). When the coverage names private people (an accuser, a suspect, a relative), add `--hide-word "Their Name"` for each one, so their names stay out of the word cloud, the word lists and the networks as well as the post.
 
 Part 2, when added, holds the query dictionary and collection runs, the data-quality audit, the main headlines with links, descriptives, sentiment, emotion and stance with intervals, stance by sentiment, robustness, topics with stability, words and keyness, hashtags, entities, validation, methods and limits (with the sources the run couldn't use and how to add them), reproducibility, and a Sources section listing every outlet and article with links. The builder skips sections without data or says why they're empty.
 
-Render a few pages to images (`pdftoppm -r 60 -png report.pdf page`) and look at them. Check for empty figures, cut-off tables, all seven key figures with their captions and explanations, no more than 10 sources unless asked, and numbers in the blog that disagree with the output files. Then give the user the PDF path and two or three lines on the main finding and the biggest limit.
+For a PDF, render a few pages to images (`pdftoppm -r 60 -png report.pdf page`) and look at them. For another format, open the file, or read its text, and check the same things. Check for empty figures, cut-off tables, all seven key figures with their captions and explanations, no more than 10 sources unless asked, and numbers in the blog that disagree with the output files. Then give the user the path to each file and two or three lines on the main finding and the biggest limit.
 
 ## Step 11. Keep, share and delete data responsibly
 
@@ -276,7 +279,7 @@ It writes `runs/blm-vs-maga/outputs/comparison.md` and `comparison.json`: size a
 
    A difference counts as clear only when its interval leaves out zero on the platforms that matter, and it holds in both topics' robustness tables. Pooled differences can come from the platform mix alone, so say when a difference appears overall but on no single platform. Give both movements their strongest arguments in their own words and the same standard of evidence.
 
-5. **Build the PDF on the comparison folder.**
+5. **Build the report on the comparison folder.** Add `--format` for a format other than PDF.
 
 ```bash
 python titus_scraper.py report --data runs/blm-vs-maga --blog runs/blm-vs-maga/outputs/blog.md --author "Name"

@@ -3451,7 +3451,7 @@ def bin_label(ts, word: str) -> str:
     return day if word == "day" else f"the week ending {day}" if word == "week" else f"{ts:%B %Y}"
 
 
-def build_pdf(data_dir, blog_path, out_path, title=None, author="", full=False, max_sources=10, hide_words=()):
+def build_pdf(data_dir, blog_path, out_path, title=None, author="", full=False, max_sources=10, hide_words=(), fmt=None):
     """One PDF. By default it holds the cover and Part 1: the blog post (blog.md), followed by the four key figures
     with explanations (any the post didn't place itself), a short note on the data, and the sources, at most
     max_sources of them, ranked by relevance (0 lists them all). With full=True, Part 2, the analysis report
@@ -3959,36 +3959,40 @@ def build_pdf(data_dir, blog_path, out_path, title=None, author="", full=False, 
     else:
         df, meta = run_report(data_dir, "", "Analysis report", part2)
 
-    def fig_flow(name, caption=None):
-        return [image(figs_all[name], caption)] if name in figs_all else [Paragraph(f"(Figure '{name}' not available for this run.)", small)]
+    def fig_block(name, caption=None):
+        return [("figure", figs_all[name], caption)] if name in figs_all else [("small", f"(Figure '{name}' not available for this run.)")]
 
-    story = []
+    # ---- part 1, built once as neutral blocks, so every output format carries the same content
+    fmt = (fmt or Path(out_path).suffix.lstrip(".") or "pdf").lower()
+    fmt = {"markdown": "md", "htm": "html", "word": "docx"}.get(fmt, fmt)
+    if fmt not in REPORT_FORMATS:
+        raise SystemExit(f"report: unknown format '{fmt}'. Use one of: {', '.join(REPORT_FORMATS)}.")
     title = title or meta.get("title") or f"What people said about {meta.get('label') or meta.get('value', 'this topic')}"
-    story += [Spacer(1, 1.6 * inch), Paragraph(_md_inline(title), cover_t)]
     window = f"{meta.get('since', '')[:10]} to {meta.get('until', '')[:10]}" if meta.get("since") else "full history"
-    story.append(Paragraph(_md_inline(f"{meta.get('cover') or (meta.get('type', '').capitalize() + ' ' + meta.get('value', ''))}, {window}. "
-                                      f"{len(df):,} posts from {df['platform'].nunique()} sources after cleaning."), body))
+    cover = [("cover_title", title),
+             ("p", f"{meta.get('cover') or (meta.get('type', '').capitalize() + ' ' + meta.get('value', ''))}, {window}. "
+                   f"{len(df):,} posts from {df['platform'].nunique()} sources after cleaning.")]
     if author:
-        story.append(Paragraph(_md_inline(author), body))
-    story.append(Paragraph(f"Generated {datetime.now(timezone.utc):%d %B %Y}", small))
-    story += [Spacer(1, 0.3 * inch), Paragraph("Part 1 is the blog post. Part 2 is the analysis report behind it." if full else
-                                                "The blog post, its key figures and its sources. The full analysis report is left out. "
-                                                "Rerun report with --full to add it.", small),
-              PageBreak()]
-
-    # ---- part 1: blog
-    if full:
-        story.append(Paragraph("Part 1. Blog post", small))
+        cover.append(("p", author))
+    cover.append(("small", f"Generated {datetime.now(timezone.utc):%d %B %Y}"))
+    cover.append(("spacer", 0.3))
+    if full and fmt == "pdf":
+        cover.append(("small", "Part 1 is the blog post. Part 2 is the analysis report behind it."))
+    elif full:
+        cover.append(("small", "The blog post, its key figures and its sources. The full analysis report (Part 2) is in the PDF version."))
+    else:
+        cover.append(("small", "The blog post, its key figures and its sources. The full analysis report is left out. "
+                               "Rerun report with --full to add it."))
+    p1 = [("small", "Part 1. Blog post")] if full and fmt == "pdf" else []
     used = set()
 
     def render(lines, max_bullets=None):
-        """Renders the Markdown subset. max_bullets caps the bullets kept (for the Sources list). Returns bullets dropped."""
+        """Turns the Markdown subset into blocks. max_bullets caps the bullets kept (for the Sources list). Returns bullets dropped."""
         bullets, para, dropped = [], [], [0]
 
         def flush():
             if bullets:
-                story.append(ListFlowable([ListItem(Paragraph(_md_inline(b), body), leftIndent=12) for b in bullets],
-                                          bulletType="bullet", start="\u2022", leftIndent=12))
+                p1.append(("bullets", list(bullets), "body"))
                 bullets.clear()
 
         kept = 0
@@ -3996,7 +4000,7 @@ def build_pdf(data_dir, blog_path, out_path, title=None, author="", full=False, 
             s = line.strip()
             fig = re.fullmatch(r"\{\{figure:([\w.]+)(?:\|(.+))?\}\}", s)
             if (not s or s.startswith("#") or s.startswith(("- ", "* ")) or fig) and para:
-                story.append(Paragraph(_md_inline(" ".join(para)), body))
+                p1.append(("p", " ".join(para)))
                 para = []
             if s.startswith(("- ", "* ")):
                 if max_bullets is not None and kept >= max_bullets:
@@ -4012,19 +4016,19 @@ def build_pdf(data_dir, blog_path, out_path, title=None, author="", full=False, 
                 name = fig.group(1)
                 base = name.split(".")[-1]
                 key = name[: len(name) - len(base)] + FIGURE_ALIASES.get(base, base)
-                flows = fig_flow(name, fig.group(2))
-                if story and isinstance(story[-1], Paragraph) and story[-1].style.name in ("h2", "h3"):
-                    flows = [KeepTogether([story.pop()] + list(flows))]     # a heading never sits alone above its figure
-                story.extend(flows)
+                flows = fig_block(name, fig.group(2))
+                if p1 and p1[-1][0] in ("h2", "h3"):
+                    flows = [("keep", [p1.pop()] + flows)]     # a heading never sits alone above its figure
+                p1.extend(flows)
                 if key not in used and key in expl_all and key.split(".")[-1] in REQUIRED_FIGURES:
-                    story.append(Paragraph(_md_inline(expl_all[key]), body))   # every key figure carries its explanation
+                    p1.append(("p", expl_all[key]))   # every key figure carries its explanation
                 used.add(key)
             elif s.startswith("### "):
-                story.append(Paragraph(_md_inline(s[4:]), h3))
+                p1.append(("h3", s[4:]))
             elif s.startswith("## "):
-                story.append(Paragraph(_md_inline(s[3:]), h2))
+                p1.append(("h2", s[3:]))
             elif s.startswith("# "):
-                story.append(Paragraph(_md_inline(s[2:]), h1))
+                p1.append(("h1", s[2:]))
             else:
                 para.append(s)
         flush()
@@ -4040,24 +4044,22 @@ def build_pdf(data_dir, blog_path, out_path, title=None, author="", full=False, 
             main_lines, src_lines = main_lines + src_lines[nxt:], src_lines[:nxt]
     render(main_lines)
 
-    # the four key figures, each with its explanation, unless the post already placed them
+    # the key figures, each with its explanation, unless the post already placed them
     prefixes = [f"t{i + 1}." for i in range(len(json.loads(cmp_path.read_text())["runs"]))] if cmp_path.exists() else [""]
     labels = json.loads(cmp_path.read_text())["labels"] if cmp_path.exists() else [""]
     missing = [(px, lab, n) for px, lab in zip(prefixes, labels) for n in REQUIRED_FIGURES if px + n not in used]
-    if missing:
-        for i, (px, lab, n) in enumerate(missing):
-            block = ([Paragraph("Key figures", h2)] if i == 0 else []) + [Paragraph(_md_inline(FIGURE_TITLES[n] + (f": {lab}" if lab else "")), h3)]
-            if px + n in figs_all:
-                block.append(image(figs_all[px + n], caps_all.get(px + n)))
-            block.append(Paragraph(_md_inline(expl_all.get(px + n, "")), body))
-            story.append(KeepTogether(block))
+    for i, (px, lab, n) in enumerate(missing):
+        block = ([("h2", "Key figures")] if i == 0 else []) + [("h3", FIGURE_TITLES[n] + (f": {lab}" if lab else ""))]
+        if px + n in figs_all:
+            block.append(("figure", figs_all[px + n], caps_all.get(px + n)))
+        block.append(("p", expl_all.get(px + n, "")))
+        p1.append(("keep", block))
 
-    if not full:
+    if not full or fmt != "pdf":
         # the data behind the post, in brief, since Part 2 is left out
-        story.append(Paragraph("About the data", h2))
+        p1.append(("h2", "About the data"))
         kept = df["platform"].value_counts()
-        story.append(table([["Source", "Items kept"]] + [[k, f"{v:,}"] for k, v in kept.items()] + [["Total", f"{len(df):,}"]],
-                           [3.0 * inch, 1.2 * inch]))
+        p1.append(("table", [["Source", "Items kept"]] + [[k, f"{v:,}"] for k, v in kept.items()] + [["Total", f"{len(df):,}"]], [3.0, 1.2]))
         notes = []
         for d in ([Path(r) for r in json.loads(cmp_path.read_text())["runs"]] if cmp_path.exists() else [data_dir]):
             mf = d / "manifest.jsonl"
@@ -4069,30 +4071,56 @@ def build_pdf(data_dir, blog_path, out_path, title=None, author="", full=False, 
                 notes += [f"{k}: {(m.get('error') or m['status'])[:140]}" for k, m in last.items()
                           if m.get("status") != "ok" and k not in {"purge", "fetch-text", "videos"}]
         if notes:
-            story.append(Paragraph("Sources the run could not use", h3))
-            story.append(ListFlowable([ListItem(Paragraph(_md_inline(t), small), leftIndent=12) for t in dict.fromkeys(notes)],
-                                      bulletType="bullet", start="\u2022", leftIndent=12))
-            story.append(Paragraph("access_report.md in the run folder explains how to add each one.", small))
+            p1.append(("h3", "Sources the run could not use"))
+            p1.append(("bullets", list(dict.fromkeys(notes)), "small"))
+            p1.append(("small", "access_report.md in the run folder explains how to add each one."))
 
     # sources: the post's own list, capped, or the most relevant items
     cap = max_sources if max_sources > 0 else None
     if src_lines:
         dropped = render(src_lines, cap)
         if dropped:
-            story.append(Paragraph(_md_inline(f"The {cap} most relevant sources are listed. outputs/sources.csv has all of them with links."), small))
+            p1.append(("small", f"The {cap} most relevant sources are listed. outputs/sources.csv has all of them with links."))
     else:
         rs = pd.concat([relevant_sources(d, m, max_sources) for d, m in
                         ([(r[0], r[1]) for r in runs] if cmp_path.exists() else [(df, meta)])]) if len(df) else pd.DataFrame()
         if len(rs):
             rs = rs.sort_values("score", ascending=False).head(cap) if cap else rs
-            story.append(Paragraph("Sources", h2))
-            story.append(ListFlowable([ListItem(Paragraph(_md_inline(f"{_plain(r.outlet)}, \"{_plain(r.title)[:150]}\", {r.date}. [link]({r.url})"), body),
-                                                leftIndent=12) for r in rs.itertuples()], bulletType="bullet", start="\u2022", leftIndent=12))
+            p1.append(("h2", "Sources"))
+            p1.append(("bullets", [f"{_plain(r.outlet)}, \"{_plain(r.title)[:150]}\", {r.date}. [link]({r.url})" for r in rs.itertuples()], "body"))
             n_all = int((source_list(df)["url"].astype(str).str.startswith("http")).sum())
             if cap and n_all > len(rs):
-                story.append(Paragraph(_md_inline(f"The {len(rs)} most relevant of {n_all:,} articles and blog posts. "
-                                                  "outputs/sources.csv lists every one with its link."), small))
+                p1.append(("small", f"The {len(rs)} most relevant of {n_all:,} articles and blog posts. "
+                                    "outputs/sources.csv lists every one with its link."))
 
+    out_path = Path(out_path)
+    if fmt == "docx":
+        return _write_docx(cover, p1, out_path, title, author)
+    if fmt == "md":
+        return _write_md(cover, p1, out_path)
+    if fmt == "html":
+        return _write_html(cover, p1, out_path, title, author)
+
+    # ---- PDF
+    def to_flow(b):
+        kind = b[0]
+        if kind == "keep":
+            return [KeepTogether([f for x in b[1] for f in to_flow(x)])]
+        if kind == "figure":
+            return [image(b[1], b[2])]
+        if kind == "table":
+            return [table(b[1], [w * inch for w in b[2]] if b[2] else None)]
+        if kind == "bullets":
+            style = small if b[2] == "small" else body
+            return [ListFlowable([ListItem(Paragraph(_md_inline(x), style), leftIndent=12) for x in b[1]],
+                                 bulletType="bullet", start="\u2022", leftIndent=12)]
+        if kind == "spacer":
+            return [Spacer(1, b[1] * inch)]
+        style = {"cover_title": cover_t, "h1": h1, "h2": h2, "h3": h3, "small": small}.get(kind, body)
+        return [Paragraph(_md_inline(b[1]), style)]
+
+    story = [Spacer(1, 1.6 * inch)] + [f for b in cover for f in to_flow(b)] + [PageBreak()]
+    story += [f for b in p1 for f in to_flow(b)]
     if full:
         story.append(PageBreak())
         story += [Paragraph("Part 2. Analysis report", small)] + part2
@@ -4107,6 +4135,229 @@ def build_pdf(data_dir, blog_path, out_path, title=None, author="", full=False, 
     SimpleDocTemplate(str(out_path), pagesize=letter, leftMargin=inch, rightMargin=inch, topMargin=inch,
                       bottomMargin=inch, title=title, author=author or "titus-scraper").build(
         story, onFirstPage=lambda c, d: None, onLaterPages=footer)
+    return out_path
+
+
+REPORT_FORMATS = ("pdf", "docx", "md", "html")
+_INLINE = re.compile(r"\*\*(?P<b>.+?)\*\*|(?<!\*)\*(?!\s)(?P<i>.+?)(?<!\s)\*(?!\*)|`(?P<c>.+?)`|\[(?P<lt>.+?)\]\((?P<lu>https?://[^)]+)\)")
+
+
+def _inline_parts(s: str):
+    """Splits the Markdown inline subset into (text, kind, url) parts: kind is '', 'b', 'i', 'code' or 'link'."""
+    pos = 0
+    for m in _INLINE.finditer(s):
+        if m.start() > pos:
+            yield s[pos:m.start()], "", None
+        if m.group("b") is not None:
+            yield m.group("b"), "b", None
+        elif m.group("i") is not None:
+            yield m.group("i"), "i", None
+        elif m.group("c") is not None:
+            yield m.group("c"), "code", None
+        else:
+            yield m.group("lt"), "link", m.group("lu")
+        pos = m.end()
+    if pos < len(s):
+        yield s[pos:], "", None
+
+
+def _flat(blocks):
+    """Blocks with the keep-together groups opened up, for formats that flow freely."""
+    for b in blocks:
+        if b[0] == "keep":
+            yield from _flat(b[1])
+        else:
+            yield b
+
+
+def _write_docx(cover, blocks, out_path: Path, title: str, author: str) -> Path:
+    """Part 1 as a Word document, with the same headings, figures, captions, tables and links as the PDF."""
+    try:
+        import docx
+        from docx.enum.text import WD_BREAK
+        from docx.opc.constants import RELATIONSHIP_TYPE
+        from docx.oxml import OxmlElement
+        from docx.oxml.ns import qn
+        from docx.shared import Inches, Pt, RGBColor
+    except ImportError:
+        raise SystemExit("report --format docx needs python-docx: pip install python-docx (or conda install -c conda-forge python-docx)")
+    d = docx.Document()
+    d.core_properties.title = title
+    d.core_properties.author = author or "titus-scraper"
+    grey = RGBColor(0x55, 0x55, 0x55)
+
+    def link(par, url, text):
+        rid = par.part.relate_to(url, RELATIONSHIP_TYPE.HYPERLINK, is_external=True)
+        h = OxmlElement("w:hyperlink")
+        h.set(qn("r:id"), rid)
+        r = OxmlElement("w:r")
+        rpr = OxmlElement("w:rPr")
+        col = OxmlElement("w:color")
+        col.set(qn("w:val"), "2A78D6")
+        und = OxmlElement("w:u")
+        und.set(qn("w:val"), "single")
+        rpr.append(col)
+        rpr.append(und)
+        r.append(rpr)
+        tx = OxmlElement("w:t")
+        tx.text = text
+        tx.set(qn("xml:space"), "preserve")
+        r.append(tx)
+        h.append(r)
+        par._p.append(h)
+
+    def fill(par, text, size=None, italic=False):
+        for part, kind, url in _inline_parts(text):
+            if kind == "link":
+                link(par, url, part)
+                continue
+            run = par.add_run(part)
+            run.bold = kind == "b" or None
+            run.italic = (kind == "i" or italic) or None
+            if kind == "code":
+                run.font.name = "Courier New"
+            if size:
+                run.font.size = Pt(size)
+                run.font.color.rgb = grey
+        return par
+
+    def put(b):
+        kind = b[0]
+        if kind == "cover_title":
+            d.add_heading(b[1], level=0)
+        elif kind in ("h1", "h2", "h3"):
+            d.add_heading(b[1], level=int(kind[1]))
+        elif kind == "p":
+            fill(d.add_paragraph(), b[1])
+        elif kind == "small":
+            fill(d.add_paragraph(), b[1], size=9)
+        elif kind == "bullets":
+            for x in b[1]:
+                fill(d.add_paragraph(style="List Bullet"), x, size=9 if b[2] == "small" else None)
+        elif kind == "figure":
+            d.add_picture(str(b[1]), width=Inches(6.0))
+            if b[2]:
+                fill(d.add_paragraph(), b[2], size=9, italic=True)
+        elif kind == "table":
+            rows = b[1]
+            tb = d.add_table(rows=len(rows), cols=len(rows[0]))
+            tb.style = "Table Grid"
+            for i, row in enumerate(rows):
+                for j, cell in enumerate(row):
+                    c = tb.cell(i, j)
+                    c.text = ""
+                    fill(c.paragraphs[0], str(cell))
+                    if i == 0:
+                        for run in c.paragraphs[0].runs:
+                            run.bold = True
+        elif kind == "spacer":
+            d.add_paragraph()
+
+    for b in cover:
+        put(b)
+    d.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
+    for b in _flat(blocks):
+        put(b)
+    d.save(str(out_path))
+    return out_path
+
+
+def _write_md(cover, blocks, out_path: Path) -> Path:
+    """Part 1 as Markdown. Figures are copied into a folder next to the file and linked by relative path."""
+    import shutil
+    figdir = out_path.with_name(out_path.stem + "_files")
+    lines = []
+
+    def put(b):
+        kind = b[0]
+        if kind == "cover_title":
+            lines.extend([f"# {b[1]}", ""])
+        elif kind in ("h1", "h2", "h3"):
+            lines.extend(["#" * int(kind[1]) + " " + b[1], ""])
+        elif kind == "p":
+            lines.extend([b[1], ""])
+        elif kind == "small":
+            lines.extend([f"*{b[1]}*" if "*" not in b[1] else b[1], ""])
+        elif kind == "bullets":
+            lines.extend([f"- {x}" for x in b[1]] + [""])
+        elif kind == "figure":
+            figdir.mkdir(parents=True, exist_ok=True)
+            dest = figdir / Path(b[1]).name
+            if Path(b[1]).resolve() != dest.resolve():
+                shutil.copyfile(b[1], dest)
+            alt = re.sub(r"[\[\]]", "", b[2] or Path(b[1]).stem)
+            lines.extend([f"![{alt}]({figdir.name}/{dest.name})", ""] + ([f"*{b[2]}*", ""] if b[2] else []))
+        elif kind == "table":
+            esc = lambda c: str(c).replace("|", "\\|")
+            rows = b[1]
+            lines.extend(["| " + " | ".join(esc(c) for c in rows[0]) + " |", "|" + "---|" * len(rows[0])]
+                         + ["| " + " | ".join(esc(c) for c in r) + " |" for r in rows[1:]] + [""])
+
+    for b in cover:
+        if b[0] != "spacer":
+            put(b)
+    lines.extend(["---", ""])
+    for b in _flat(blocks):
+        put(b)
+    out_path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+    return out_path
+
+
+def _write_html(cover, blocks, out_path: Path, title: str, author: str) -> Path:
+    """Part 1 as one self-contained HTML file: the figures are embedded, so the file can be shared on its own."""
+    import base64
+
+    def inl(s):
+        out = []
+        for part, kind, url in _inline_parts(s):
+            e = html.escape(part)
+            out.append({"b": f"<strong>{e}</strong>", "i": f"<em>{e}</em>", "code": f"<code>{e}</code>",
+                        "link": f"<a href=\"{html.escape(url or '', quote=True)}\">{e}</a>"}.get(kind, e))
+        return "".join(out)
+
+    body = []
+
+    def put(b):
+        kind = b[0]
+        if kind == "cover_title":
+            body.append(f"<h1 class=\"title\">{inl(b[1])}</h1>")
+        elif kind in ("h1", "h2", "h3"):
+            body.append(f"<h{int(kind[1]) + 1}>{inl(b[1])}</h{int(kind[1]) + 1}>")
+        elif kind == "p":
+            body.append(f"<p>{inl(b[1])}</p>")
+        elif kind == "small":
+            body.append(f"<p class=\"small\">{inl(b[1])}</p>")
+        elif kind == "bullets":
+            cls = " class=\"small\"" if b[2] == "small" else ""
+            body.append(f"<ul{cls}>" + "".join(f"<li>{inl(x)}</li>" for x in b[1]) + "</ul>")
+        elif kind == "figure":
+            data = base64.b64encode(Path(b[1]).read_bytes()).decode("ascii")
+            cap = f"<figcaption>{inl(b[2])}</figcaption>" if b[2] else ""
+            body.append(f"<figure><img src=\"data:image/png;base64,{data}\" alt=\"{html.escape(b[2] or Path(b[1]).stem, quote=True)}\">{cap}</figure>")
+        elif kind == "table":
+            rows = b[1]
+            body.append("<table><thead><tr>" + "".join(f"<th>{inl(str(c))}</th>" for c in rows[0]) + "</tr></thead><tbody>"
+                        + "".join("<tr>" + "".join(f"<td>{inl(str(c))}</td>" for c in r) + "</tr>" for r in rows[1:])
+                        + "</tbody></table>")
+
+    body.append("<header>")
+    for b in cover:
+        if b[0] != "spacer":
+            put(b)
+    body.append("</header><main>")
+    for b in _flat(blocks):
+        put(b)
+    body.append("</main>")
+    css = ("body{font-family:Helvetica,Arial,sans-serif;max-width:46rem;margin:2rem auto;padding:0 1rem;line-height:1.55;color:#1f2328}"
+           "h1.title{font-size:2rem;line-height:1.2}header{border-bottom:1px solid #d0d7de;margin-bottom:2rem;padding-bottom:1rem}"
+           "figure{margin:1.5rem 0}figure img{max-width:100%;height:auto}figcaption,.small{font-size:.85rem;color:#57606a}"
+           "table{border-collapse:collapse;margin:1rem 0}th,td{border-bottom:1px solid #d0d7de;padding:.3rem .8rem;text-align:left}"
+           "a{color:#2a78d6}code{font-size:.9em}")
+    doc = (f"<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
+           f"<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{html.escape(title)}</title>\n"
+           f"<meta name=\"author\" content=\"{html.escape(author or 'titus-scraper', quote=True)}\">\n<style>{css}</style>\n</head>\n"
+           "<body>\n" + "\n".join(body) + "\n</body>\n</html>\n")
+    out_path.write_text(doc, encoding="utf-8")
     return out_path
 
 # --------------------------------------------------------------------------- commands
@@ -4697,8 +4948,23 @@ def cmd_compare(a):
 
 
 def cmd_report(a):
-    print(build_pdf(a.data, a.blog, a.out or Path(a.data) / "outputs" / "report.pdf", a.title, a.author or "",
-                    full=a.full, max_sources=a.max_sources, hide_words=a.hide_word or []))
+    """Writes the report in each format asked for. PDF is the default. Part 2 (--full) exists only as a PDF,
+    so --full with another format also writes the PDF."""
+    fmts = [f.strip().lower().lstrip(".") for f in (a.format or "").replace(" ", ",").split(",") if f.strip()]
+    if not fmts:
+        fmts = [Path(a.out).suffix.lstrip(".").lower()] if a.out and Path(a.out).suffix else ["pdf"]
+    fmts = list(dict.fromkeys({"markdown": "md", "htm": "html", "word": "docx"}.get(f, f) for f in fmts))
+    bad = [f for f in fmts if f not in REPORT_FORMATS]
+    if bad:
+        raise SystemExit(f"report: unknown format {', '.join(bad)}. Use one or more of: {', '.join(REPORT_FORMATS)}.")
+    if a.full and "pdf" not in fmts:
+        fmts.append("pdf")
+        print("Part 2 (--full) is only available as a PDF, so the PDF is written too.")
+    base = Path(a.out) if a.out else Path(a.data) / "outputs" / "report.pdf"
+    for f in fmts:
+        out = base if (a.out and len(fmts) == 1) else base.with_suffix("." + f)
+        print(build_pdf(a.data, a.blog, out, a.title, a.author or "", full=a.full, max_sources=a.max_sources,
+                        hide_words=a.hide_word or [], fmt=f))
 
 
 class FakeWeb:
@@ -5053,6 +5319,25 @@ def cmd_selftest(a):
         assert "Part 2. Analysis report" in "\n".join(pg.extract_text() or "" for pg in PdfReader(str(fullpdf)).pages)
     except ImportError:
         pass
+    # the same Part 1 in the other formats
+    md = build_pdf(tmp, blog, out / "report.md", fmt="md")
+    mtxt = md.read_text(encoding="utf-8")
+    assert "Key figures" in mtxt and "About the data" in mtxt and "Word network" in mtxt and "Tone of coverage" in mtxt
+    imgs = re.findall(r"!\[[^\]]*\]\(([^)]+)\)", mtxt)
+    assert len(imgs) >= len(REQUIRED_FIGURES) and all((md.parent / i).exists() for i in imgs), imgs
+    hp = build_pdf(tmp, blog, out / "report.html", fmt="html")
+    htxt = hp.read_text(encoding="utf-8")
+    assert htxt.startswith("<!DOCTYPE html>") and htxt.count("data:image/png;base64,") >= len(REQUIRED_FIGURES)
+    assert "<a href=\"https://example.com\">link</a>" in htxt and "<strong>synthetic</strong>" in htxt
+    try:
+        import docx
+        dx = build_pdf(tmp, blog, out / "report.docx", fmt="docx")
+        dd = docx.Document(str(dx))
+        dtxt = "\n".join(p.text for p in dd.paragraphs)
+        assert "Key figures" in dtxt and "About the data" in dtxt and "Synthetic test post" in dtxt
+        assert len(dd.inline_shapes) >= len(REQUIRED_FIGURES) and len(dd.tables) >= 1
+    except ImportError:
+        pass
     hid = build_pdf(tmp, blog, out / "report_hidden.pdf", hide_words=["Town Number"])
     try:
         from pypdf import PdfReader
@@ -5212,7 +5497,10 @@ def main(argv=None):
     r = sub.add_parser("report")
     r.add_argument("--data", required=True)
     r.add_argument("--blog", required=True, help="the blog post in simple Markdown")
-    r.add_argument("--out", help="PDF path (default: <data>/outputs/report.pdf)")
+    r.add_argument("--out", help="output path (default: <data>/outputs/report.<format>). With several formats, each one "
+                   "takes this name with its own extension")
+    r.add_argument("--format", help="pdf (default), docx (Microsoft Word), md (Markdown) or html, or several "
+                   "separated by commas, such as pdf,docx")
     r.add_argument("--title")
     r.add_argument("--author")
     r.add_argument("--full", action="store_true", help="add Part 2, the full analysis report (left out by default)")

@@ -29,7 +29,7 @@ When a source needs a key or login that isn't set, the run skips it and carries 
 - Main headlines: the stories the most outlets ran, grouped across outlets, with links
 - A directed word network built from all the collected text: arrows show which words follow which, and line width shows how often
 - English video transcripts (with your approval, on your own computer) added to their posts before analysis
-- A PDF that holds the blog post by default, with seven key figures and their explanations (posts over time, an oval word cloud, the most used words, the word network, the hashtag network, the tone of coverage by platform and sentiment over time) and the 10 most relevant sources linked. `report --full` adds the analysis report, and `--max-sources` changes the number of sources
+- A report that holds the blog post by default, as a PDF or, with `report --format`, as Microsoft Word (.docx), Markdown or a self-contained HTML page, with seven key figures and their explanations (posts over time, an oval word cloud, the most used words, the word network, the hashtag network, the tone of coverage by platform and sentiment over time) and the 10 most relevant sources linked. `report --full` adds the analysis report, and `--max-sources` changes the number of sources
 - Robustness checks that recompute the headline numbers on other reasonable versions of the data
 - Two-coder validation with Cohen's kappa, Krippendorff's alpha, macro-F1, per-class scores and error-corrected shares
 - `purge` for platform retention rules and deletion requests
@@ -128,7 +128,7 @@ python skills/titus-scraper/scripts/titus_scraper.py digest   --data runs/blm
 python skills/titus-scraper/scripts/titus_scraper.py sample   --data runs/blm --tasks stance,sentiment --n 300   # two people label, then:
 python skills/titus-scraper/scripts/titus_scraper.py agree    --data runs/blm --tasks stance,sentiment
 python skills/titus-scraper/scripts/titus_scraper.py score    --data runs/blm --tasks stance,sentiment
-python skills/titus-scraper/scripts/titus_scraper.py report   --data runs/blm --blog runs/blm/outputs/blog.md
+python skills/titus-scraper/scripts/titus_scraper.py report   --data runs/blm --blog runs/blm/outputs/blog.md   # add --format docx, md or html for Word, Markdown or a web page
 ```
 
 To compare two topics, run the steps above for each topic in its own folder with the same window and sources, then:

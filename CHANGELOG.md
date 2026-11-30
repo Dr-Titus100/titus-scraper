@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `report --format` chooses the file type: `pdf` (the default), `docx` for Microsoft Word, `md` for Markdown, or `html` for one self-contained web page. Several at once work too (`--format pdf,docx`). Every format holds the same Part 1: the post, the seven key figures with captions and explanations, "About the data" and the capped sources. Part 2 (`--full`) stays PDF only, so `--full` with another format also writes the PDF. `python-docx` joins the requirements for Word output.
 - Shortened the summary at the top of SKILL.md from 1,306 to 907 characters. Claude, ChatGPT and Codex follow the open Agent Skills format, which allows at most 1,024, so a longer summary could stop the skill from loading. A test now fails if it grows past that.
 - The summary at the top of SKILL.md is now in quotes. Before, the `#` in `#MAGA` started a YAML comment, so anything reading the header (GitHub, and likely Claude, ChatGPT and Codex) got only its first few words: "Studies a hashtag (or several spellings of one, such as". Every earlier version had this problem. A test now checks that the full summary survives parsing.
 - The README explains how to install the skill in ChatGPT and Codex, as well as Claude and Claude Code.

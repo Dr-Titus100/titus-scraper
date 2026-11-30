@@ -9,6 +9,7 @@ wordcloud>=1.9
 scikit-learn>=1.4
 lingua-language-detector>=2.0
 reportlab>=4.0
+python-docx>=1.1
 
 # Optional: better article text from fetch-text
 trafilatura>=1.8
