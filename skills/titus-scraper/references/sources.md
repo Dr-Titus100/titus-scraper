@@ -14,6 +14,14 @@ Platform rules change often. The limits below come from official pages as last r
 
 `init --approve gdelt,mastodon,bluesky --reviewer NAME` writes ready-made approvals for those three, with the conditions in the notes column. Approve every other row by hand after reading the terms. `collect --dry-run` shows what is approved and which hosts each source would contact, without sending a request.
 
+## The terms register
+
+`references/terms_register.csv` has one row for each news outlet the script knows and each site on the blocked list: the terms page, the date the terms were read, the verdict (`allowed`, `headlines`, `blocked`, `api` or `unreviewed`), the clause behind it, whether the terms forbid AI use (`ai_use`), and who read them. `init` copies what the register says into each `site:` row of `sources.csv`. A test fails when an outlet has no row, when the register and `SITE_RULES` disagree, or when a review is more than a year old. To clear an outlet, read its terms, fill in its row, and add it to `SITE_RULES` too when the verdict is `blocked`, `headlines` or `api`. Most outlets are still `unreviewed`. Their `site:` rows can be approved only after you read their terms yourself.
+
+Items from outlets with `ai_use=forbidden` stay in the counts and out of the reading packet, the only file of collected text the AI assistant reads.
+
+## Restricted sources
+
 Restricted sources need one more column, `approval_ref`, and none of them is in the default list:
 
 | Source | Why it is restricted | What goes in `approval_ref` |

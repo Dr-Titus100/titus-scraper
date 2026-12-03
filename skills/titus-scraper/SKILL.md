@@ -43,15 +43,19 @@ Ask only for what the user hasn't already said, in one short message:
 python titus_scraper.py init --type hashtag --value BlackLivesMatter --alias "#BLM" --counter "#AllLivesMatter" \
   --exclude "bureau of land management" --platforms news,blogs,gdelt,mastodon,bluesky,nytimes \
   --country Ghana --fulltext citinewsroom.com --approve gdelt,mastodon,bluesky --reviewer "Your Name" \
+  --ethics exempt --ethics-ref "University IRB, exemption 2026-123, 2026-11-10" --compute "my laptop" \
   --since 2025-11-18 --until 2026-11-18 --data runs/blm
 ```
 
-It writes two files into the run folder:
+Before running it, ask the user whether the study has IRB (or ethics board) approval, an exemption, or a determination that it is not human-subjects research, and for the reference: the board, the number and the date, or who decided and when. Pass the answer with `--ethics approved|exempt|not-human-subjects|pending` and `--ethics-ref`. Never make up a reference. `collect`, `fetch-text` and `transcribe` stop until the review is recorded as approved, exempt or not-human-subjects, with a reference. Rerun `init` with `--ethics` when the decision arrives. `--compute` records where the commands run and where the data is stored. `--retain-days N` sets how long items are kept (365 days by default). Every command deletes items collected longer ago than that, with everything built from them.
+
+It writes three files into the run folder:
 
 - `protocol.md`: the question, scope, query dictionary (exact hashtags, phrases, counter-tags and exclusions, each with its match type), definitions, cleaning rules, validation plan, retention and quoting rules, and known gaps. Fill in the blanks with the user. When a rule changes later, add a dated line under "Changes" instead of rewriting the old rule.
+- `study.json`: the ethics review, the retention period and where the work runs. A rerun of `init` that changes one of them adds a dated line under "Changes" in `protocol.md`.
 - `sources.csv`: the source registry. One row per source (`gdelt`), per news site (`site:3news.com`, one for each outlet of each `--country` and each `--site`) and per site whose article text you want (`fulltext:citinewsroom.com`). Each row has the terms and robots.txt links, the API docs, and columns for the decision, `approval_ref`, the reviewer, the date checked, the allowed fields, limits, retention rule and publication rule.
 
-A source is approved when its row has `decision` set to `approve`, plus `reviewer` and `date_checked`. `collect` and `fetch-text` skip every row without one. Restricted sources (`youtube`, `reddit`, `guardian`) also need `approval_ref`: the Reddit for Researchers approval, the licence from the Guardian, or who approved the YouTube use. `--approve gdelt,mastodon,bluesky` writes the three ready-made approvals with their conditions, and needs `--reviewer`. Approve every other row by editing it, after the user (or you, with the user's say-so) has read that source's terms. Rows for blocked sites say `blocked` and can't be approved. If the terms are unclear, leave the source out. Running `init` again adds rows for new sources and keeps every decision already made. `--force` starts the file over.
+A source is approved when its row has `decision` set to `approve`, plus `reviewer` and `date_checked`. `collect` and `fetch-text` skip every row without one. Restricted sources (`youtube`, `reddit`, `guardian`) also need `approval_ref`: the Reddit for Researchers approval, the licence from the Guardian, or who approved the YouTube use. `--approve gdelt,mastodon,bluesky` writes the three ready-made approvals with their conditions, and needs `--reviewer`. Approve every other row by editing it, after the user (or you, with the user's say-so) has read that source's terms. Rows for blocked sites say `blocked` and can't be approved. A news site's row quotes the terms register (`references/terms_register.csv`) when the site is in it: the terms page, the date the terms were read, the verdict and the clause behind it. A row that says the terms aren't in the register yet needs its terms read before approval. If the terms are unclear, leave the source out. Running `init` again adds rows for new sources and keeps every decision already made. `--force` starts the file over.
 
 Before the real run, `collect ... --dry-run` lists each source, whether it is approved, and the hosts it would contact, and sends nothing.
 
@@ -93,6 +97,7 @@ By default each search string on each source stops at 5,000 posts. A study with 
 - Every request goes to `requests.jsonl` (time, source, URL without secrets, status, bytes, SHA-256, rate-limit headers, records), and so does every request the script refused to send, with the reason. Response bodies are not kept by default. `--keep-raw` saves each one to `raw_responses/<source>/`, gzipped and unchanged. Each source's run goes to `manifest.jsonl` with a status of `ok`, `not approved`, `not available`, `no key` or `error`. A failure on one source doesn't stop the others. Report every non-`ok` row to the user.
 - Daily limits (YouTube 100 searches and 10,000 calls, NYT 500 calls, Guardian 500 calls) stop a source for the day, with the status `daily limit`. The count lives in `~/.titus_scraper/usage.json` (or the file `TITUS_SCRAPER_USAGE` names), so runs in different folders share it, as they share the key. Run again after midnight UTC into the same folder. A post collected twice keeps its newest copy.
 - The run waits as long as a site's `Retry-After` asks (in seconds or as a date), and every worker calling that site waits too. A site that asks for more than 5 minutes is left alone for the rest of the run. No run sends more than 2,000 requests to one host (`--max-requests-per-site`), and none goes to a private, local or loopback address.
+- Sites that reserve their text and data mining rights are skipped: through TDMRep (`/.well-known/tdmrep.json`, or a `tdm-reservation` header on a response). The manifest and the request log name each one.
 
 ## Step 5. Fill in article text
 
@@ -103,7 +108,7 @@ export TITUS_SCRAPER_CONTACT="you@example.org"
 python titus_scraper.py fetch-text --data runs/blm
 ```
 
-`--domains citinewsroom.com` limits it to some of the approved sites. `fetch-text` fetches a page only when the site is neither blocked nor headlines-only (`SITE_RULES`), robots.txt allows the URL and every redirect, and the page is not a paywall or login wall. Text cached by an earlier run is used again only after the same checks pass. Requests to one site are at least 10 seconds apart, or longer when robots.txt asks. A 401, 402, 403, 429 or 451 answer stops all fetches from that domain for the run. `fetch_report.json` shows what the run fetched and why it skipped the rest. Many large outlets block automated clients. Report that as a finding about access, and never work around it.
+`--domains citinewsroom.com` limits it to some of the approved sites. `fetch-text` fetches a page only when the site is neither blocked nor headlines-only (`SITE_RULES`), robots.txt allows the URL and every redirect, the site names no licence in robots.txt (an RSL `License:` line), reserves no text and data mining rights (TDMRep), the page carries no `noindex`, `noarchive`, `noai` or `none` signal (`X-Robots-Tag` header or robots meta tag), and the page is not a paywall or login wall. Text cached by an earlier run is used again only after the same checks pass. Requests to one site are at least 10 seconds apart, or longer when robots.txt asks. A 401, 402, 403, 429 or 451 answer stops all fetches from that domain for the run. `fetch_report.json` shows what the run fetched and why it skipped the rest. Many large outlets block automated clients. Report that as a finding about access, and never work around it.
 
 ## Step 5b. Videos (only with the user's approval)
 
@@ -180,7 +185,7 @@ Write the blog post the way a news desk handles a large pile of source material.
 
 ### 9a. Read before you count
 
-Run `python titus_scraper.py digest --data runs/blm`. It writes `outputs/reading_packet.md`: the main headlines (stories grouped across outlets, with links), the strongest word flows, the posts with video transcripts, the news coverage in date order, each platform's most-engaged posts plus a random sample spread across the months, the five busiest weeks with their top posts, and a sample from each BERTopic topic when it ran. Read all of it before opening `summary.json`. Reading first keeps the numbers from steering what you notice, and it is the only way to learn what people actually argued.
+Run `python titus_scraper.py digest --data runs/blm`. It writes `outputs/reading_packet.md`: the main headlines (stories grouped across outlets, with links), the strongest word flows, the posts with video transcripts, the news coverage in date order, each platform's most-engaged posts plus a random sample spread across the months, the five busiest weeks with their top posts, and a sample from each BERTopic topic when it ran. Read all of it before opening `summary.json`. Reading first keeps the numbers from steering what you notice, and it is the only way to learn what people actually argued. Items from outlets whose terms forbid AI use (`ai_use=forbidden` in the terms register, such as AP, the BBC and Medium) stay out of the packet, and its first lines say how many. They still count in the numbers. Don't quote, summarise or open them, and the report says they were kept out.
 
 Keep notes in `outputs/notes.md`: storylines (with two or three example URLs each), news pegs with dates, the public figures, organisations and outlets that drove the conversation, the strongest version of each position in its own words, factual claims to check against the coverage, and surprises and gaps.
 
@@ -248,11 +253,20 @@ By default the report holds the cover and Part 1: the blog post, the seven key f
 
 Part 2, when added, holds the query dictionary and collection runs, the data-quality audit, the main headlines with links, descriptives, sentiment, emotion and stance with intervals, stance by sentiment, robustness, topics with stability, words and keyness, hashtags, entities, validation, methods and limits (with the sources the run couldn't use and how to add them), reproducibility, and a Sources section listing every outlet and article with links. The builder skips sections without data or says why they're empty.
 
+Then write the public folder, the only part of the run folder meant to be shared:
+
+```bash
+python titus_scraper.py export --data runs/blm
+```
+
+It needs `recheck` first. It writes `runs/blm/public/`: the report files, aggregate tables (posts per week and source, tone and stance by source, the most used words and hashtags) and a README that says what is in it and what stays private. Counts below 10 (`--min-count`) show as `<10`, and a word or hashtag is listed only when at least 10 items by at least 10 accounts or outlets use it. No table holds a handle, a name, a post id, a link or post text. `--with-full` adds Part 2.
+
 For a PDF, render a few pages to images (`pdftoppm -r 60 -png report.pdf page`) and look at them. For another format, open the file, or read its text, and check the same things. Check for empty figures, cut-off tables, all seven key figures with their captions and explanations, no more than 10 sources unless asked, and numbers in the blog that disagree with the output files. Then give the user the path to each file and two or three lines on the main finding and the biggest limit.
 
 ## Step 11. Keep, share and delete data responsibly
 
-- Never publish the raw dataset or the run folder. Share the code, the protocol, the query dictionary and aggregate tables.
+- Never publish the raw dataset or the run folder. Share only the `public/` folder that `export` writes, with the code, the protocol and the query dictionary. Coder sheets, the reading packet, transcripts and source lists are private: they carry handles, links or text that a search can trace.
+- Items are deleted when the retention period in `study.json` runs out (365 days after collection unless `init --retain-days` says otherwise), with their cached pages, transcripts, saved responses and every table built from them.
 - YouTube's developer policies limit how long you may keep API data. The script deletes YouTube items 30 days after collection, every time a command loads the posts. Rerun `analyze` and `report` when it says it deleted some. `purge --platform NAME --older-than-days N` does the same for any other source.
 - A deletion request: `python titus_scraper.py purge --data runs/blm --author HANDLE`. The purge reaches every file built from the posts: cached article text, transcripts and the video list, the cleaned and analysed tables, the coder sheets, the reading packet, the source list, the headlines, and any saved responses for that platform. `report` and `digest` then refuse to run until `analyze` has run again, so nothing deleted reaches a reader. Check the blog post for quotes or paraphrases of the deleted items too.
 
