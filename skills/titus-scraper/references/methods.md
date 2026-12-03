@@ -7,6 +7,8 @@
 | `raw_responses/<source>/*.gz` | every response body, gzipped and unchanged, only when collect ran with `--keep-raw` |
 | `requests.jsonl` | one line per request: time, source, method, URL with keys replaced by `REDACTED`, status, bytes, SHA-256 of the body, rate-limit headers, attempt, records returned, each redirect, and the raw file when `--keep-raw` saved one. A request the script refused to send (blocked site, robots.txt) has status `refused` and the reason |
 | `manifest.jsonl` | one line per source per collect run: query, search strings, window, status, rows, error, the hosts it contacted, the sites skipped because they weren't approved, Mastodon posts skipped because their authors opted out, and the `--public-figure` reason for an account study. A `purge` line lists the derived files it changed |
+| `study.json` | the ethics review (status, reference, date recorded), the retention period in days, and where the work runs |
+| `public/` | from `export`: the report files and aggregate tables with small counts hidden, and a README. The only folder meant to be shared |
 | `outputs/recheck.json` | from `recheck`: how many linked posts were checked, the ones that were gone and deleted, and the links it could not check |
 | `raw/*.parquet` | the normalised records, one row per item |
 

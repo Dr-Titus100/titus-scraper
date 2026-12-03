@@ -38,6 +38,9 @@ When a source needs a key or login that isn't set, the run skips it and carries 
 - Two-coder validation with Cohen's kappa, Krippendorff's alpha, macro-F1, per-class scores and error-corrected shares
 - `purge` for platform retention rules and deletion requests, reaching every file built from the deleted posts
 - `recheck` before publishing, to drop posts that were deleted since collection
+- `export`, which writes the only folder meant to be shared: the report and aggregate tables with small counts hidden
+- An ethics review recorded at setup (`init --ethics`), and a retention period that every command enforces
+- A terms register for the news outlets, and checks for machine-readable opt-outs (TDMRep, RSL licences, `noai` and `noindex`)
 
 ## Install
 
@@ -169,7 +172,7 @@ Set these as environment variables for the sources you use: `BSKY_HANDLE` and `B
 
 ## Using it responsibly
 
-Read [references/ethics.md](skills/titus-scraper/references/ethics.md) before publishing. In short: lead with aggregates, name and quote public figures and organisations but not ordinary users, never publish the raw dataset, honour deletion requests with `purge`, run `recheck` before publishing, and follow each source's terms. YouTube items are deleted automatically 30 days after collection. Platform rules change often, so check each source's terms before each study and record the check in `sources.csv`.
+Read [references/ethics.md](skills/titus-scraper/references/ethics.md) before publishing. In short: lead with aggregates, name and quote public figures and organisations but not ordinary users, never publish the raw dataset, honour deletion requests with `purge`, run `recheck` before publishing, share only the `public/` folder that `export` writes, and follow each source's terms. YouTube items are deleted automatically 30 days after collection. Platform rules change often, so check each source's terms before each study and record the check in `sources.csv`.
 
 ## Repository layout
 
