@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 2.4.0 (3 December 2026)
 
-Compliance fixes, part 1 of 3, from two outside reviews of the code.
+This release puts into practice the 16 changes suggested by two outside compliance reviews of the code. It came in three parts.
+
+Compliance fixes, part 1 of 3.
 
 - `collect` reads only the sources approved in the run folder's `sources.csv`, and stops when the file is missing. A row is approved when `decision` is `approve` and `reviewer` and `date_checked` are filled in. Each news site needs its own `site:<domain>` row, and the manifest and `access_report.md` list every source and site that was skipped for want of an approval.
 - `init --approve gdelt,mastodon,bluesky --reviewer NAME` writes ready-made approvals for those three, with their conditions. `init --country` writes a row for each outlet of that country, `init --fulltext DOMAIN` writes a row for `fetch-text`, and a rerun keeps every decision already made.
