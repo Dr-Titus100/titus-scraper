@@ -13,7 +13,7 @@ Answer these in writing with the user before collecting:
 5. What the conclusion is about. By default it is about the collected sample. A claim about a wider population needs a sampling design this skill doesn't provide.
 6. The unit of analysis: post, comment, article or headline.
 7. Whether replies and comments count, and how to treat reposts. The skill sets reposts aside from text analysis (they repeat someone else's words) and counts them in the descriptives.
-8. Whether linked articles are read in full (`fetch-text`, for allowed domains) or as headlines.
+8. Whether linked articles are read in full (`fetch-text`, for the domains approved in `sources.csv`) or as headlines.
 9. Whether account names may appear in the published post. The default is no for ordinary users.
 10. Whether ethics review is available or needed. Many institutions require it for sensitive topics or identifiable people.
 11. The budget: API quotas, computing time, storage.
@@ -80,7 +80,7 @@ Nobody can know the true recall, because no one has the full set of posts. Repor
 
 - Platform search ranking is not random, and it changes.
 - Mastodon has no single database. Each server sees the posts its users follow.
-- GDELT and Google News feeds reach back weeks or months at most.
+- GDELT and news feeds reach back weeks or months at most.
 - Feeds carry only recent items. A long history needs collection on a schedule.
 - Paywalled and blocked outlets stay as headlines.
 - Sources the skill can't reach (X, LinkedIn, Facebook, TikTok) are absent.

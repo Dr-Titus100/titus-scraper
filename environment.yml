@@ -12,6 +12,7 @@ dependencies:
   - pyarrow>=14
   - numpy>=1.26
   - requests>=2.31
+  - protego>=0.3
   - networkx>=3.2
   - matplotlib>=3.8
   - wordcloud>=1.9

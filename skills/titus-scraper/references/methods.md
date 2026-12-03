@@ -4,9 +4,9 @@
 
 | File | What it holds |
 |---|---|
-| `raw_responses/<source>/*.gz` | every response body, gzipped and unchanged |
-| `requests.jsonl` | one line per request: time, source, method, URL with keys replaced by `REDACTED`, status, bytes, SHA-256 of the body, rate-limit headers, attempt, records returned, and the raw file it was saved to |
-| `manifest.jsonl` | one line per source per collect run: query, search strings, window, status, rows, error |
+| `raw_responses/<source>/*.gz` | every response body, gzipped and unchanged, only when collect ran with `--keep-raw` |
+| `requests.jsonl` | one line per request: time, source, method, URL with keys replaced by `REDACTED`, status, bytes, SHA-256 of the body, rate-limit headers, attempt, records returned, each redirect, and the raw file when `--keep-raw` saved one. A request the script refused to send (blocked site, robots.txt) has status `refused` and the reason |
+| `manifest.jsonl` | one line per source per collect run: query, search strings, window, status, rows, error, the hosts it contacted, and the sites skipped because they weren't approved |
 | `raw/*.parquet` | the normalised records, one row per item |
 
 When the user approves transcription, the tool keeps the transcripts in `videos/transcripts.parquet` with the detected language and its probability, and the cleaning step adds each one to its post's text.

@@ -2,14 +2,50 @@
 
 Platform rules change often. The limits below come from official pages as last read. Recheck any marked "check", because no official page confirmed them for this release. Before each study, open the terms and docs links that `init` puts in `sources.csv`, and fill in the date checked. When a call fails in a way that contradicts this file, trust the error and tell the user.
 
+## Approvals and blocked sites
+
+`collect` and `fetch-text` read only what `sources.csv` approves. A row is approved when `decision` is `approve` and `reviewer` and `date_checked` are filled in. Rows come in three kinds:
+
+| Row | Covers | Example |
+|---|---|---|
+| a source name | one collector | `gdelt`, `mastodon`, `news` |
+| `site:<domain>` | one site's sitemaps and feeds, for `news`, `sitemaps` and `feeds` | `site:3news.com` |
+| `fulltext:<domain>` | one site's article pages, for `fetch-text` | `fulltext:citinewsroom.com` |
+
+`init --approve gdelt,mastodon,bluesky --reviewer NAME` writes ready-made approvals for those three, with the conditions in the notes column. Approve every other row by hand after reading the terms. `collect --dry-run` shows what is approved and which hosts each source would contact, without sending a request.
+
+Restricted sources need one more column, `approval_ref`, and none of them is in the default list:
+
+| Source | Why it is restricted | What goes in `approval_ref` |
+|---|---|---|
+| `reddit` | Reddit's Responsible Builder Policy says research use needs approval through Reddit for Researchers | the approval's reference |
+| `youtube` | the YouTube API Services terms limit storage. The script deletes YouTube items 30 days after collection | who approved the use (an ethics board or a supervisor) |
+| `guardian` | the Guardian Open Platform terms (clause 6(g)) forbid text and data mining and require deleting content within 24 hours | the written licence from the Guardian that allows this study |
+
+The script also carries `SITE_RULES`, a fixed list checked before every request and every redirect, whatever `sources.csv` says:
+
+| Site | Rule |
+|---|---|
+| news.google.com | blocked: its robots.txt disallows the feeds, and Google's terms bar automated queries |
+| reuters.com, apnews.com | blocked: their terms restrict automated collection and text and data mining |
+| bbc.co.uk, bbc.com, bbci.co.uk | blocked, feeds included |
+| aljazeera.com | blocked |
+| nytimes.com | blocked, feeds included. The NYT APIs (api.nytimes.com) stay open |
+| theguardian.com | blocked, feeds included. The Guardian API is the restricted `guardian` source |
+| medium.com, ghanaweb.com, myjoyonline.com | headlines only: titles and short summaries from feeds and sitemaps, never the article page or the full feed text |
+
+Each entry has its reason and the date it was added. Change one only after reading that site's current terms.
+
+robots.txt is read as RFC 9309 sets out (with the protego parser). A 404 means the site has no rules. A 401, 403 or 429 answer, a server error or a network failure means the site counts as closed for the run, because its rules can't be read. Each redirect is checked against `SITE_RULES` and robots.txt before it is followed, up to 5 in a row.
+
 ## Social platforms
 
 | Source (`--platforms`) | What it gives | Limits | Access | Account format for `--type user` |
 |---|---|---|---|---|
 | Bluesky (`bluesky`) | keyword and hashtag search, author feeds with reposts kept apart | 100 posts a call. Search ranking affects coverage | app password: `BSKY_HANDLE`, `BSKY_APP_PASSWORD` | `name.bsky.social` |
 | Mastodon (`mastodon`) | public hashtag timelines from several servers, public account statuses | 40 posts a call. Each server sees only what reaches it. Some servers require login for hashtag timelines and are skipped | none | `user@server` |
-| YouTube (`youtube`) | video search, comment threads, a channel's uploads | 100 `search.list` calls a day plus 10,000 units for other calls | API key: `YOUTUBE_API_KEY` | `@handle` |
-| Reddit (`reddit`) | subreddit search, submissions and comments | about 100 queries a minute | new apps need Reddit's approval, and its access rules have changed several times (check) | username |
+| YouTube (`youtube`, restricted) | video search, comment threads, a channel's uploads | 100 `search.list` calls a day plus 10,000 units for other calls. Items are deleted 30 days after collection | API key: `YOUTUBE_API_KEY`, and `approval_ref` | `@handle` |
+| Reddit (`reddit`, restricted) | subreddit search, submissions and comments | about 100 queries a minute | research use needs Reddit for Researchers approval, named in `approval_ref` | username |
 | Threads (`threads`) | keyword search back to July 2023 | 2,200 queries a day | searching other people's posts needs Meta's approval of `threads_keyword_search` | `me`, or `handle:keyword` |
 | Instagram (`instagram`) | hashtag media from the last 24 hours, Business and Creator accounts | 30 hashtags per 7 days | Business or Creator account and Public Content Access review | username |
 
@@ -19,56 +55,53 @@ Mastodon servers have their own rules. Some forbid research collection. Read eac
 
 ### World news sites (`news`, no key)
 
-`news` reads about 170 English-language outlets from every region (the list is `WORLD_NEWS` in the script, and `check` prints its size). Examples:
+`news` knows about 170 English-language outlets from every region (the list is `WORLD_NEWS` in the script, and `check` prints its size). It reads only the outlets of the countries you name with `--country` and the sites you add with `--site`, and only those whose `site:<domain>` row is approved. `init --country Ghana` writes a row for each Ghanaian outlet. Outlets on the blocked list are skipped. Examples:
 
 - Ghana: GhanaWeb, TV3 News (3news.com), MyJoyOnline, Citi Newsroom and Graphic Online
 - Nigeria: Punch, Premium Times and Channels TV
 - Kenya: Nation and The Standard
 - South Africa: News24 and Daily Maverick
-- United States: AP, The New York Times, The Washington Post, CNN, Fox News and NPR
-- United Kingdom: BBC News, The Guardian and The Independent
-- Middle East: Al Jazeera, Arab News and The Times of Israel
+- United States: The Washington Post, CNN, Fox News and NPR (AP and the NYT website are blocked)
+- United Kingdom: The Independent (BBC News and The Guardian's website are blocked)
+- Middle East: Arab News and The Times of Israel (Al Jazeera is blocked)
 - Asia: The Hindu, Dawn, The Straits Times, The Japan Times and the South China Morning Post
 - Pacific: ABC and RNZ
 - Americas: CBC, The Gleaner and Trinidad Guardian
 - Europe: DW, France 24 and The Kyiv Independent
 
-For each site it reads the sitemaps that robots.txt lists (news sitemaps first, up to `--sitemaps-per-site` files) and the RSS or Atom feeds the home page announces, then keeps items that match the query. `--country` narrows the list, and `--site DOMAIN` adds any other public site. `access_report.md` lists the sites that block automated readers, list no sitemap and announce no feed, or fail. Sitemaps and feeds hold recent items, often the last few days to months, so run collect on a schedule for long windows and use GDELT, the Guardian and NYT archive mode for older news.
+For each site it reads the sitemaps that robots.txt lists (news sitemaps first, up to `--sitemaps-per-site` files) and the RSS or Atom feeds the home page announces, then keeps items that match the query. `access_report.md` lists the sites that block automated readers, list no sitemap and announce no feed, or fail. Sitemaps and feeds hold recent items, often the last few days to months, so run collect on a schedule for long windows and use GDELT, the Guardian and NYT archive mode for older news.
 
 ### Other news sources
 
 | Source | What it gives | Limits | Access |
 |---|---|---|---|
 | GDELT DOC 2.0 (`gdelt`) | headlines, URLs, outlets and dates from news sites worldwide | about the last 3 months, 250 a call, one call every 5 seconds or more | no key |
-| The Guardian (`guardian`) | full article text through the API, back to 1999 | free developer key, non-commercial use | `GUARDIAN_API_KEY` |
-| The New York Times (`nytimes`) | Article Search (`--nyt-mode search`) or the Archive API (`--nyt-mode archive`, every article of a month in one call): headline, abstract, lead paragraph, URL, date | NYT's FAQ has stated 5 calls a minute and 500 a day (check). The collector waits 12.5 seconds and stops at 500 | free key, `NYT_API_KEY`. Metadata only. Pages are never fetched |
-| News sitemaps (`sitemaps`) | every URL a site lists for search engines, with headline and date in Google News sitemaps, and a headline read from the URL otherwise | reads up to `--max-sitemaps` files, newest first, skipping those last changed before the window | none. robots.txt is checked for every sitemap |
-| Outlet feeds (`feeds --outlet NAME`) | an outlet's own RSS feed (bbc, npr, guardian, nytimes, aljazeera, pbs) | recent items only | none |
-| Outlet search (`feeds --outlet NAME`, `--site DOMAIN`, `--google-news`) | headline, outlet and date from a Google News feed, optionally limited to one site | about the last 30 days, about 100 items a feed. Discovery only: links point to Google | none. Google's terms apply |
-| Blogs, Medium, Substack (`feeds --feed URL`) | the site's own feed (`/feed`, `medium.com/feed/@author`, `medium.com/feed/tag/<tag>`) | recent items, often 10 to 100 | none |
+| The Guardian (`guardian`, restricted) | full article text through the API, back to 1999 | its terms forbid text and data mining and require deleting content within 24 hours. Use only under a written licence | `GUARDIAN_API_KEY` and `approval_ref` |
+| The New York Times (`nytimes`) | Article Search (`--nyt-mode search`) or the Archive API (`--nyt-mode archive`, every article of a month in one call): headline, abstract, lead paragraph, URL, date | NYT's FAQ has stated 5 calls a minute and 500 a day (check). The collector waits 12.5 seconds and stops at 500 | free key, `NYT_API_KEY`. Metadata only. Pages and feeds are blocked |
+| News sitemaps (`sitemaps`) | every URL a site lists for search engines, with headline and date in Google News sitemaps, and a headline read from the URL otherwise | reads up to `--max-sitemaps` files, newest first, skipping those last changed before the window | an approved `site:<domain>` row. robots.txt is checked for every sitemap |
+| Outlet feeds (`feeds --outlet NAME`) | an outlet's own RSS feed (npr, pbs) | recent items only | an approved `site:<domain>` row |
+| Blogs, Substack (`feeds --feed URL`) | the site's own feed (`/feed`, `medium.com/feed/@author`) | recent items, often 10 to 100. Medium items keep the title and a short summary only | an approved `site:<domain>` row |
 
-`--outlet` knows these names: ap, reuters, nytimes, washingtonpost, wsj, usatoday, latimes, cnn, foxnews, msnbc, nbc, cbs, abc, npr, pbs, politico, thehill, axios, bloomberg, newsweek, time, theatlantic, propublica, nationalreview, bbc, guardian, aljazeera, independent, cbc, abc-au, dw, france24, ghanaweb, myjoyonline, citinewsroom, graphic, modernghana, punch, premiumtimes, nation-ke, dailymaverick, news24. Any other outlet works with `--site DOMAIN`. Report coverage by outlet so readers can see the mix.
+The Google News search routes (`--site` for feeds, `--google-news`) were removed, because Google News is blocked. Report coverage by outlet so readers can see the mix.
 
 ### GhanaWeb and other sites without an API
 
-1. Read the site's terms of use and robots.txt (`https://www.ghanaweb.com/robots.txt`). robots.txt says which paths a crawler may visit. It is not permission to reuse the content. Record both in `sources.csv`.
+1. Read the site's terms of use and robots.txt (`https://www.ghanaweb.com/robots.txt`). robots.txt says which paths a crawler may visit. It is not permission to reuse the content. Record both in `sources.csv`, and approve the `site:ghanaweb.com` row only if the terms allow it.
 2. Collect headlines with `--platforms sitemaps --site ghanaweb.com`. The collector reads the sitemaps that robots.txt lists, skips disallowed paths, and keeps headlines that match the query.
-3. If the terms allow it, fill in article text with `fetch-text --domains ghanaweb.com`. If they don't, or they are unclear, keep the headlines only.
-4. To cross-check coverage, collect the same dates through `feeds --site ghanaweb.com` and GDELT (`--platforms gdelt`), and compare the "Same URL found by several sources" table in the audit. Disagreement is evidence about coverage, and belongs in the limits.
+3. GhanaWeb and MyJoyOnline are headlines only (`SITE_RULES`). For another site, fill in article text with `fetch-text` only when its terms allow it and its `fulltext:<domain>` row is approved. If they don't, or they are unclear, keep the headlines only.
+4. To cross-check coverage, collect the same dates through GDELT (`--platforms gdelt`), and compare the "Same URL found by several sources" table in the audit. Disagreement is evidence about coverage, and belongs in the limits.
 
 ### Full article text
 
 | Route | Outlets |
 |---|---|
-| API | The Guardian, automatically |
-| `fetch-text` | every public news site and blog in the data, or only the `--domains` listed. robots.txt, paywall and block checks apply to every page |
-| never | nytimes.com (its terms bar automated collection, so use the APIs), Google News links |
-
-Check each site's terms before publishing, and leave out with `--domains` any site whose terms forbid automated reading.
+| API | The Guardian, only under a written licence (restricted source) |
+| `fetch-text` | only the sites with an approved `fulltext:<domain>` row, or the `--domains` listed among them. robots.txt, paywall and block checks apply to every page and every redirect |
+| never | the blocked sites and the headlines-only sites in `SITE_RULES` |
 
 ## Blogs (`blogs`, no key)
 
-Medium tag feeds (`medium.com/feed/tag/<tag>`) and WordPress.com tag feeds (`wordpress.com/tag/<tag>/feed/`), built from each hashtag and phrase. Feeds carry recent posts only. Add any blog, Substack or Medium author with `--feed URL`.
+Medium tag feeds (`medium.com/feed/tag/<tag>`) and WordPress.com tag feeds (`wordpress.com/tag/<tag>/feed/`), built from each hashtag and phrase. Medium items keep the title and a short summary, never the full story. Feeds carry recent posts only. Add any blog or Substack with `--feed URL`.
 
 ## Videos
 
@@ -82,7 +115,7 @@ Medium tag feeds (`medium.com/feed/tag/<tag>`) and WordPress.com tag feeds (`wor
 | YouTube | `YOUTUBE_API_KEY` | Google Cloud Console: enable YouTube Data API v3, then create an API key |
 | The Guardian | `GUARDIAN_API_KEY` | open-platform.theguardian.com/access |
 | The New York Times | `NYT_API_KEY` | developer.nytimes.com: create an app with Article Search and Archive |
-| Reddit | `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET`, `REDDIT_USER_AGENT` | reddit.com/prefs/apps, plus Reddit's approval |
+| Reddit | `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET`, `REDDIT_USER_AGENT` | reddit.com/prefs/apps, plus Reddit for Researchers approval (restricted) |
 | Threads | `THREADS_ACCESS_TOKEN` | a Meta app with `threads_keyword_search` approval |
 | Instagram | `IG_USER_ID`, `IG_ACCESS_TOKEN` | a Business or Creator account and Public Content Access approval |
 

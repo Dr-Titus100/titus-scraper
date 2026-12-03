@@ -1,17 +1,18 @@
 ---
 name: titus-scraper
-description: "Studies a hashtag (or several spellings of one, such as #MAGA and #MakeAmericaGreatAgain), a topic or a public account, or compares two to four topics, across public social posts (Bluesky, Mastodon, YouTube, Reddit, Threads), about 170 English-language news sites worldwide, blogs and GDELT, through official APIs, feeds and sitemaps. It skips and explains sources that need a key. It writes a study protocol, keeps a request log, audits data quality, runs sentiment, stance, topic, keyness and network analysis with intervals and robustness checks, and writes a news-style blog post with seven key figures, every important finding and the ten most relevant sources in one PDF (or Word, Markdown, HTML or LaTeX on request), adding the full analysis report on request. Use for social listening, opinion or media analysis, scraping or monitoring public posts or news, or a report or blog post built from them, even if the request names no PDF or platform."
+description: "Studies a hashtag (or several spellings of one, such as #MAGA and #MakeAmericaGreatAgain), a topic or a public account, or compares two to four topics, across public social posts (Bluesky, Mastodon, Threads, and YouTube or Reddit with approval), English-language news sites in named countries, blogs and GDELT, through official APIs, feeds and sitemaps. It reads only the sources approved in the study's registry, and skips and explains the rest. It writes a study protocol, keeps a request log, audits data quality, runs sentiment, stance, topic, keyness and network analysis with intervals and robustness checks, and writes a news-style blog post with seven key figures, every important finding and the ten most relevant sources in one PDF (or Word, Markdown, HTML or LaTeX on request), adding the full analysis report on request. Use for social listening, opinion or media analysis, scraping or monitoring public posts or news, or a report or blog post built from them, even if the request names no PDF or platform."
 ---
 
 # titus-scraper
 
 This skill turns a hashtag (with all its spellings), a topic sentence or a public account into one report, built from public social posts, news sites around the world and blogs. The report is a PDF by default, and the user can ask for Microsoft Word (.docx), Markdown (.md), HTML or LaTeX (.tex) instead, or several at once. It can also study two to four topics side by side and write one post that compares them (see "Comparing two topics" below). Part 1 is a news-style blog post that tells general and technical readers what people said and what the news reported. It carries every important finding and seven key figures with explanations, and it is the whole PDF unless the user asks for more. The builder adds Part 2, the analysis report with the data-quality audit, intervals, robustness checks and validation, only when the user asks for it. Everything runs through `titus_scraper.py`, a single Python file at `scripts/titus_scraper.py` in this skill's folder.
 
-Two rules decide what is possible, and the skill keeps to both:
+These rules decide what is possible, and the skill keeps to all of them:
 
 1. **Public material only, through routes the source offers for machines:** official APIs, RSS or Atom feeds, and sitemaps. Nothing behind a login, a paywall or a CAPTCHA. No scraping tools that break a platform's terms (snscrape, twscrape, Instaloader, Apify actors and similar), no rotating IP addresses or user agents, no browser automation to get around a block.
 2. **Free by default.** Paid API tiers only when the user says so.
-3. **Skip what needs a key, and say so.** When a source needs an API key, a login or an approval that the user hasn't set up, the run skips it and carries on with the open sources: news sites, blogs, GDELT and Mastodon need nothing. At the end, tell the user which sources the run skipped, why, and how to add access. `access_report.md` in the run folder has all three for each source.
+3. **Skip what needs a key, and say so.** When a source needs an API key, a login or an approval that the user hasn't set up, the run skips it and carries on with the others. News sites, blogs, GDELT and Mastodon need no key. At the end, tell the user which sources the run skipped, why, and how to add access. `access_report.md` in the run folder has all three for each source.
+4. **Approved sources only.** `collect` reads a source only when the run folder's `sources.csv` approves it, after someone has read its terms. Each news site needs its own approval, and so does each site whose article text `fetch-text` reads. The script also carries a fixed list of sites it never reads (`SITE_RULES`): Google News, Reuters, AP, the BBC, Al Jazeera, the NYT website and feeds (its APIs stay open), and The Guardian's website. Medium, GhanaWeb and MyJoyOnline give headlines and short summaries only. When robots.txt can't be read, the site counts as closed.
 
 When these rules put a source out of reach, the report says so and leaves the gap unfilled. The reference files hold the detail. Read each one when its step comes up:
 
@@ -30,7 +31,7 @@ Ask only for what the user hasn't already said, in one short message:
 1. **The query.** A hashtag (`BlackLivesMatter`), a list of hashtags for the same topic (`#MakeAmericaGreatAgain,#MAGA,#maga`), a topic sentence (`Make America Great Again`), or an account with its platform (`user@mastodon.social`, a Bluesky handle, a YouTube @handle). For a hashtag or topic, ask which variants count (`#BLM`), which opposing tags to track separately (`#AllLivesMatter`), and which phrases mark a false match ("Bureau of Land Management"). Don't invent variants yourself. A wrong one pulls in unrelated posts. If the user names two topics to compare, collect each one as its own study and follow "Comparing two topics".
 2. **The question.** What the user wants to learn, and whether the claim is about the collected posts only (the default) or a wider population, which needs a stronger design.
 3. **The window.** Default to the last 12 months. Most search APIs reach back weeks or months, so a long window makes the sample uneven.
-4. **The sources.** Default to every source. The `news` source reads about 170 English-language outlets in every region (GhanaWeb, TV3 News and MyJoyOnline in Ghana, The New York Times and AP in the United States, BBC News, Al Jazeera, and national papers from Nigeria to New Zealand). `--country` narrows it. Ask whether there are other sites, blogs, Medium authors or Substacks to add (`--site`, `--feed`). The run tries sources that need keys and skips any whose key is missing (`python titus_scraper.py check` shows which are ready).
+4. **The sources.** Ask which countries' news to read (`--country Ghana`) and which other sites, blogs or Substacks to add (`--site`, `--feed`). The `news` source knows about 170 English-language outlets, but it reads only the countries and sites you name. Then list the sources for the user to approve (Step 2). YouTube, Reddit and the Guardian API are restricted and left out unless the user has the approval or licence that each one needs. The run tries sources that need keys and skips any whose key is missing (`python titus_scraper.py check` shows which are ready).
 5. **The stance target**, phrased as something a post can support or oppose ("the Black Lives Matter movement").
 6. **The byline** for the cover, if they want one.
 7. **How many posts.** Without a number, the default cap applies: at most 5,000 posts for each search string on each source. When the user gives a number, in a flag or in plain words ("I need 100 posts", "get about 2,000 posts", "just 50 posts from all sources"), pass it as `--max-posts`. It is a total across all sources together, shared evenly among the sources that can run, and it replaces the default cap.
@@ -40,14 +41,19 @@ Ask only for what the user hasn't already said, in one short message:
 
 ```bash
 python titus_scraper.py init --type hashtag --value BlackLivesMatter --alias "#BLM" --counter "#AllLivesMatter" \
-  --exclude "bureau of land management" --platforms bluesky,mastodon,youtube,gdelt,guardian,nytimes,sitemaps \
-  --site ghanaweb.com --since 2025-11-18 --until 2026-11-18 --data runs/blm
+  --exclude "bureau of land management" --platforms news,blogs,gdelt,mastodon,bluesky,nytimes \
+  --country Ghana --fulltext citinewsroom.com --approve gdelt,mastodon,bluesky --reviewer "Your Name" \
+  --since 2025-11-18 --until 2026-11-18 --data runs/blm
 ```
 
 It writes two files into the run folder:
 
 - `protocol.md`: the question, scope, query dictionary (exact hashtags, phrases, counter-tags and exclusions, each with its match type), definitions, cleaning rules, validation plan, retention and quoting rules, and known gaps. Fill in the blanks with the user. When a rule changes later, add a dated line under "Changes" instead of rewriting the old rule.
-- `sources.csv`: the source registry. One row per source, with the terms and robots.txt links, the API docs, and blank columns for the date checked, the allowed fields, limits, retention rule and the decision. A source without a "yes" decision stays out. If the terms are unclear, leave the source out.
+- `sources.csv`: the source registry. One row per source (`gdelt`), per news site (`site:3news.com`, one for each outlet of each `--country` and each `--site`) and per site whose article text you want (`fulltext:citinewsroom.com`). Each row has the terms and robots.txt links, the API docs, and columns for the decision, `approval_ref`, the reviewer, the date checked, the allowed fields, limits, retention rule and publication rule.
+
+A source is approved when its row has `decision` set to `approve`, plus `reviewer` and `date_checked`. `collect` and `fetch-text` skip every row without one. Restricted sources (`youtube`, `reddit`, `guardian`) also need `approval_ref`: the Reddit for Researchers approval, the licence from the Guardian, or who approved the YouTube use. `--approve gdelt,mastodon,bluesky` writes the three ready-made approvals with their conditions, and needs `--reviewer`. Approve every other row by editing it, after the user (or you, with the user's say-so) has read that source's terms. Rows for blocked sites say `blocked` and can't be approved. If the terms are unclear, leave the source out. Running `init` again adds rows for new sources and keeps every decision already made. `--force` starts the file over.
+
+Before the real run, `collect ... --dry-run` lists each source, whether it is approved, and the hosts it would contact, and sends nothing.
 
 Then run a pilot: collect with `--max-posts 200`, run `audit`, and check relevance by hand on at least 200 items with `sample --tasks relevance` (Step 8 explains the sheets). Revise the aliases and exclusions until precision is acceptable (about 80% or more relevant), and record the result in the protocol. `references/protocol.md` covers query design for hashtags, topics and accounts.
 
@@ -55,7 +61,7 @@ Then run a pilot: collect with `--max-posts 200`, run `audit`, and check relevan
 
 1. Copy `scripts/titus_scraper.py` into the working folder, so the commands below run as written. Don't edit or retype it. It is plain ASCII on purpose, with special characters written as `\u` escapes.
 2. Install what the run needs:
-   - Always: `pip install pandas pyarrow numpy requests networkx matplotlib wordcloud scikit-learn lingua-language-detector reportlab`
+   - Always: `pip install pandas pyarrow numpy requests protego networkx matplotlib wordcloud scikit-learn lingua-language-detector reportlab`
    - Better article text: `pip install trafilatura`. Sentiment without the large models: `pip install vaderSentiment`.
    - Models: `pip install torch transformers sentence-transformers bertopic spacy`, then `python -m spacy download en_core_web_sm`. Reddit: `pip install praw`.
 3. Run `python titus_scraper.py selftest --data runs/selftest`. It tests every collector against canned web responses, runs every offline step on synthetic data, and writes a sample PDF. Fix any failure before collecting real data.
@@ -71,32 +77,32 @@ python titus_scraper.py collect --type hashtag --value BlackLivesMatter --alias 
   --since 2025-11-18 --until 2026-11-18 --data runs/blm
 ```
 
-Without `--platforms`, collect tries every source: `news`, `blogs`, `gdelt`, `mastodon`, `bluesky`, `youtube`, `reddit`, `guardian`, `nytimes` and `threads`, plus `feeds` and `sitemaps` when you give their options. The run skips a source with no key in a second and runs the others.
+Without `--platforms`, collect tries `news`, `blogs`, `gdelt`, `mastodon`, `bluesky`, `nytimes` and `threads`, plus `feeds` and `sitemaps` when you give their options. It runs only the approved ones. It skips a source that isn't approved, or has no key, in a second and runs the others. YouTube, Reddit and the Guardian API run only when named in `--platforms` and approved with `approval_ref`.
 
 By default each search string on each source stops at 5,000 posts. A study with five search strings can therefore still collect up to 25,000 posts from one source. Each source also stops at the end of the window and at its own API limits. Most sources list their newest posts first, so when a busy hashtag passes 5,000 the cap keeps the newest posts and misses the start of the window. Check the audit's empty weeks for that, and tell the user. `--max-posts N` caps the total across all sources together and replaces the default cap. Use it whenever the user asks for a number of posts, in a flag or in plain words. Without a number, there is no total, only the default cap. The budget is shared evenly among the sources that can run, and a source that returns fewer than its share passes the rest to the sources after it. When a source returns more than its share, the run keeps posts spread evenly across the window, from the earliest to the latest. Sources that list their newest posts first still fill a small share mostly with recent posts, so say so when the cap is small. `manifest.jsonl` records each source's share and how many it collected before the cap. `--limit N` sets the cap for each search string on each source to N in place of 5,000. With `--max-posts` it applies on top of each source's share.
 
-- **World news** (`news`) reads the public sitemaps and RSS feeds of English-language outlets in every country, about 170 in all, and keeps the headlines and summaries that match the query. It needs no key. `--country Ghana --country Nigeria` narrows it, and `--site DOMAIN` adds any other site, so the run can read any public news site or blog. It reads sites in parallel (`--workers`), each one slowly, and checks robots.txt before every file.
-- **Blogs** (`blogs`) reads Medium and WordPress.com tag feeds built from the query (`medium.com/feed/tag/blacklivesmatter`). Add individual blogs with `--feed URL`.
+- **World news** (`news`) reads the public sitemaps and RSS feeds of the outlets in the countries you name (`--country Ghana --country Nigeria`) and any site you add (`--site DOMAIN`), and keeps the headlines and summaries that match the query. It needs no key, but it needs `--country` or `--site`, and it reads only the sites approved in `sources.csv`. It reads sites in parallel (`--workers`), each one slowly, and checks robots.txt before every file and every redirect.
+- **Blogs** (`blogs`) reads Medium and WordPress.com tag feeds built from the query (`medium.com/feed/tag/blacklivesmatter`). Medium items keep the title and a short summary only. Add individual blogs with `--feed URL`.
 - **After collecting, read `access_report.md` and tell the user** which sources the run skipped, why, and how to add access: the environment variables to set, where to get each key, and how to set it on their computer. Never ask for a key in the chat.
 - `--type hashtag --value "#MakeAmericaGreatAgain,#MakeAmericanGreatAgain,#MAGA,#maga"` takes several hashtags for one topic, separated by commas or spaces. Case doesn't matter for matching, so `#MAGA`, `#maga` and `#Maga` are one tag, and the query dictionary shows each tag with the spellings given (`#maga (given as #MAGA, #maga)`). A misspelling such as `#MakeAmericanGreatAgain` stays its own tag, because it is a different string. Write each long tag in CamelCase at least once (`#MakeAmericaGreatAgain`): the run reads the words from the capitals and searches the phrase "make america great again" too. An all-lowercase or all-capitals tag gives no phrase. The first tag names the topic in the PDF.
 - `--type topic --value "Make America Great Again"` searches the exact phrase and its hashtag form. `--type user` reads one account. `references/sources.md` lists the account format each source takes.
 - **Mastodon** reads public hashtag timelines from five large servers by default and keeps one copy of each post. Pass `--mastodon-server` to choose servers. Read each server's rules first.
 - **News sitemaps** (`sitemaps` with `--site DOMAIN` or `--sitemap URL`) read the sitemaps a site lists in its robots.txt and keep headlines that match the query. This route covers GhanaWeb and most national outlets without an API. The run checks every sitemap URL against robots.txt first.
-- **Outlet search** (`feeds` with `--outlet NAME`, `--site DOMAIN` or `--google-news`) reads an outlet's own feed where one exists, or a Google News feed limited to that site. These items are headlines for discovery only, reaching back about 30 days.
+- **Feeds** (`feeds` with `--feed URL` or `--outlet NAME`) read a site's own RSS or Atom feed. Each feed's site needs an approved `site:<domain>` row. The Google News routes are gone: Google News is on the blocked list.
 - **NYT**: `--nyt-mode archive` reads every article of each month in one call and matches it here with the query dictionary. It uses far fewer calls than search mode for long windows. Both modes return metadata only.
-- Every request goes to `requests.jsonl` (time, source, URL without secrets, status, bytes, SHA-256, rate-limit headers, records) and every response body to `raw_responses/<source>/`, gzipped and unchanged. Each source's run goes to `manifest.jsonl` with a status of `ok`, `not available`, `no key` or `error`. A failure on one source doesn't stop the others. Report every non-`ok` row to the user.
+- Every request goes to `requests.jsonl` (time, source, URL without secrets, status, bytes, SHA-256, rate-limit headers, records), and so does every request the script refused to send, with the reason. Response bodies are not kept by default. `--keep-raw` saves each one to `raw_responses/<source>/`, gzipped and unchanged. Each source's run goes to `manifest.jsonl` with a status of `ok`, `not approved`, `not available`, `no key` or `error`. A failure on one source doesn't stop the others. Report every non-`ok` row to the user.
 - Daily limits (YouTube 100 searches, NYT 500 calls) stop a source for the day. Run again the next day into the same folder. A post collected twice keeps its newest copy.
 
 ## Step 5. Fill in article text
 
-Most news items arrive as a headline or summary. `fetch-text` reads the article pages of every public news site and blog in the data:
+Most news items arrive as a headline or summary. `fetch-text` reads article pages, but only from the sites with an approved `fulltext:<domain>` row in `sources.csv`. Approve one only after reading that site's terms and finding that they allow automated reading. Add a row with `init --fulltext DOMAIN`.
 
 ```bash
 export TITUS_SCRAPER_CONTACT="you@example.org"
 python titus_scraper.py fetch-text --data runs/blm
 ```
 
-`--domains ghanaweb.com myjoyonline.com` limits it to some sites. `fetch-text` fetches a page only when robots.txt allows the URL, the site is not on the built-in refusal list (nytimes.com, whose terms bar automated collection, so its items stay headlines and abstracts from the NYT API), and the page is not a paywall or login wall. If a site's terms forbid automated reading, leave it out with `--domains` and record it in `sources.csv`. Requests to one site are at least 10 seconds apart, or longer when robots.txt asks. A 401, 402, 403, 429 or 451 answer stops all fetches from that domain for the run. `fetch_report.json` shows what the run fetched and why it skipped the rest. Many large outlets block automated clients. Report that as a finding about access, and never work around it.
+`--domains citinewsroom.com` limits it to some of the approved sites. `fetch-text` fetches a page only when the site is neither blocked nor headlines-only (`SITE_RULES`), robots.txt allows the URL and every redirect, and the page is not a paywall or login wall. Text cached by an earlier run is used again only after the same checks pass. Requests to one site are at least 10 seconds apart, or longer when robots.txt asks. A 401, 402, 403, 429 or 451 answer stops all fetches from that domain for the run. `fetch_report.json` shows what the run fetched and why it skipped the rest. Many large outlets block automated clients. Report that as a finding about access, and never work around it.
 
 ## Step 5b. Videos (only with the user's approval)
 
@@ -236,7 +242,7 @@ For a PDF, render a few pages to images (`pdftoppm -r 60 -png report.pdf page`) 
 ## Step 11. Keep, share and delete data responsibly
 
 - Never publish the raw dataset or the run folder. Share the code, the protocol, the query dictionary and aggregate tables.
-- YouTube's developer policies limit how long you may keep API data. Run `python titus_scraper.py purge --data runs/blm --platform youtube --older-than-days 30` on the schedule they set, then rerun `analyze` and `report`.
+- YouTube's developer policies limit how long you may keep API data. The script deletes YouTube items 30 days after collection, every time a command loads the posts. Rerun `analyze` and `report` when it says it deleted some. `purge --platform NAME --older-than-days N` does the same for any other source.
 - A deletion request: `python titus_scraper.py purge --data runs/blm --author HANDLE`, then rerun `analyze` and `report`.
 
 ## Comparing two topics
@@ -247,7 +253,7 @@ Use this when the user wants two to four topics side by side, such as Black Live
 
 ```bash
 W=(--since 2025-11-18 --until 2026-11-18)
-P=(--platforms bluesky,mastodon,youtube,gdelt,guardian,nytimes)
+P=(--platforms bluesky,mastodon,gdelt,nytimes)
 BLM=(--type hashtag --value "#BlackLivesMatter,#BLM" --counter "#AllLivesMatter" --exclude "bureau of land management")
 MAGA=(--type hashtag --value "#MakeAmericaGreatAgain,#MAGA,#maga")
 python titus_scraper.py init    "${BLM[@]}" "${P[@]}" "${W[@]}" --data runs/blm
@@ -304,7 +310,9 @@ Part 1 is the comparison post, with the seven key figures for each topic. With `
 | GDELT returns nothing for old dates | It covers about the last 3 months. Use the Guardian, NYT archive mode or sitemaps for older news. |
 | NYT 429 or 401 | Over the per-minute or daily limit, or a wrong key. Wait and run again into the same folder. |
 | Sitemaps finds nothing | The site may list no sitemap in robots.txt. Find it in the browser (`/sitemap.xml`, `/sitemap_index.xml`, `/news-sitemap.xml`) and pass `--sitemap URL`. |
-| fetch-text skips everything | Check `fetch_report.json`: not allowed, robots.txt, paywall, or a 403. Don't work around any of them. |
+| fetch-text skips everything | Check `fetch_report.json`: not approved, blocked, robots.txt, paywall, or a 403. Don't work around any of them. |
+| A source shows `not approved` | Its row in `sources.csv` lacks `decision=approve`, `reviewer` or `date_checked` (or `approval_ref` for YouTube, Reddit and the Guardian). Read its terms with the user, then fill in the row. |
+| `collect` stops with "No sources.csv" | Run `init` first, then approve the sources. |
 | A news site shows "nothing readable" in access_report.md | It lists no sitemap in robots.txt and announces no feed, or blocks automated readers. Find its feed or sitemap in a browser and pass `--feed URL` or `--sitemap URL`, or leave it out. |
 | `transcribe` stops with ffmpeg or faster-whisper missing | `brew install ffmpeg` (Mac) or `apt install ffmpeg`, and `pip install faster-whisper`. |
 | `compare` says to run analyze first | Each folder in `--runs` needs `outputs/posts_analyzed.parquet`. Run `analyze` on it. |
