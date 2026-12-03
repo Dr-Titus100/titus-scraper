@@ -65,7 +65,7 @@ Then run a pilot: collect with `--max-posts 200`, run `audit`, and check relevan
    - Better article text: `pip install trafilatura`. Sentiment without the large models: `pip install vaderSentiment`.
    - Models: `pip install torch transformers sentence-transformers bertopic spacy`, then `python -m spacy download en_core_web_sm`. Reddit: `pip install praw`.
 3. Run `python titus_scraper.py selftest --data runs/selftest`. It tests every collector against canned web responses, runs every offline step on synthetic data, and writes a sample PDF. Fix any failure before collecting real data.
-4. Keys go in environment variables: `BSKY_HANDLE`, `BSKY_APP_PASSWORD`, `YOUTUBE_API_KEY`, `GUARDIAN_API_KEY`, `NYT_API_KEY`, `THREADS_ACCESS_TOKEN`, `IG_USER_ID`, `IG_ACCESS_TOKEN`, `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET`, `REDDIT_USER_AGENT`, and optionally `REDDIT_SUBREDDITS`, `FEED_URLS` and `MASTODON_SERVERS` (comma-separated). Set `TITUS_SCRAPER_CONTACT` to an email or web address, so every request says who is asking. Never print key values or write them into reports. The request log replaces them with `REDACTED`.
+4. Keys go in environment variables: `BSKY_HANDLE`, `BSKY_APP_PASSWORD`, `YOUTUBE_API_KEY`, `GUARDIAN_API_KEY`, `NYT_API_KEY`, `THREADS_ACCESS_TOKEN`, `IG_USER_ID`, `IG_ACCESS_TOKEN`, `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET`, `REDDIT_USER_AGENT`, and optionally `REDDIT_SUBREDDITS`, `FEED_URLS` and `MASTODON_SERVERS` (comma-separated). Set `TITUS_SCRAPER_CONTACT` to an email or web address, so every request says who is asking. `collect`, `fetch-text` and `recheck` stop without it. Never print key values or write them into reports. The request log replaces them with `REDACTED`.
 
 ## Step 4. Collect
 
@@ -85,13 +85,14 @@ By default each search string on each source stops at 5,000 posts. A study with 
 - **Blogs** (`blogs`) reads Medium and WordPress.com tag feeds built from the query (`medium.com/feed/tag/blacklivesmatter`). Medium items keep the title and a short summary only. Add individual blogs with `--feed URL`.
 - **After collecting, read `access_report.md` and tell the user** which sources the run skipped, why, and how to add access: the environment variables to set, where to get each key, and how to set it on their computer. Never ask for a key in the chat.
 - `--type hashtag --value "#MakeAmericaGreatAgain,#MakeAmericanGreatAgain,#MAGA,#maga"` takes several hashtags for one topic, separated by commas or spaces. Case doesn't matter for matching, so `#MAGA`, `#maga` and `#Maga` are one tag, and the query dictionary shows each tag with the spellings given (`#maga (given as #MAGA, #maga)`). A misspelling such as `#MakeAmericanGreatAgain` stays its own tag, because it is a different string. Write each long tag in CamelCase at least once (`#MakeAmericaGreatAgain`): the run reads the words from the capitals and searches the phrase "make america great again" too. An all-lowercase or all-capitals tag gives no phrase. The first tag names the topic in the PDF.
-- `--type topic --value "Make America Great Again"` searches the exact phrase and its hashtag form. `--type user` reads one account. `references/sources.md` lists the account format each source takes.
-- **Mastodon** reads public hashtag timelines from five large servers by default and keeps one copy of each post. Pass `--mastodon-server` to choose servers. Read each server's rules first.
+- `--type topic --value "Make America Great Again"` searches the exact phrase and its hashtag form. `--type user` reads one account, and only with `--public-figure "why"` saying why the account belongs to a public figure, an organisation or an outlet (for example `--public-figure "member of parliament"`). The reason goes into the manifest. Never collect a private person's account. `references/sources.md` lists the account format each source takes.
+- **Mastodon** reads public hashtag timelines from five large servers by default and keeps one copy of each post. Pass `--mastodon-server` to choose servers. Read each server's rules first. The run skips and counts the posts of authors who opt out: accounts marked `noindex` or not `indexable`, and bios, profile fields or posts carrying #nobot, #noindex, #nosearch or #noarchive. The manifest shows the counts.
 - **News sitemaps** (`sitemaps` with `--site DOMAIN` or `--sitemap URL`) read the sitemaps a site lists in its robots.txt and keep headlines that match the query. This route covers GhanaWeb and most national outlets without an API. The run checks every sitemap URL against robots.txt first.
 - **Feeds** (`feeds` with `--feed URL` or `--outlet NAME`) read a site's own RSS or Atom feed. Each feed's site needs an approved `site:<domain>` row. The Google News routes are gone: Google News is on the blocked list.
 - **NYT**: `--nyt-mode archive` reads every article of each month in one call and matches it here with the query dictionary. It uses far fewer calls than search mode for long windows. Both modes return metadata only.
 - Every request goes to `requests.jsonl` (time, source, URL without secrets, status, bytes, SHA-256, rate-limit headers, records), and so does every request the script refused to send, with the reason. Response bodies are not kept by default. `--keep-raw` saves each one to `raw_responses/<source>/`, gzipped and unchanged. Each source's run goes to `manifest.jsonl` with a status of `ok`, `not approved`, `not available`, `no key` or `error`. A failure on one source doesn't stop the others. Report every non-`ok` row to the user.
-- Daily limits (YouTube 100 searches, NYT 500 calls) stop a source for the day. Run again the next day into the same folder. A post collected twice keeps its newest copy.
+- Daily limits (YouTube 100 searches and 10,000 calls, NYT 500 calls, Guardian 500 calls) stop a source for the day, with the status `daily limit`. The count lives in `~/.titus_scraper/usage.json` (or the file `TITUS_SCRAPER_USAGE` names), so runs in different folders share it, as they share the key. Run again after midnight UTC into the same folder. A post collected twice keeps its newest copy.
+- The run waits as long as a site's `Retry-After` asks (in seconds or as a date), and every worker calling that site waits too. A site that asks for more than 5 minutes is left alone for the rest of the run. No run sends more than 2,000 requests to one host (`--max-requests-per-site`), and none goes to a private, local or loopback address.
 
 ## Step 5. Fill in article text
 
@@ -119,6 +120,8 @@ Show the user what `videos` printed: how many videos, from which platforms, that
 pip install faster-whisper            # and ffmpeg: brew install ffmpeg on a Mac
 python titus_scraper.py transcribe --data runs/blm --approved
 ```
+
+`transcribe` reads video only from hosts approved in `sources.csv`. For each host, read its terms, run `init --video DOMAIN` to add its row (`video:video.bsky.app`, say), and approve it. `videos` marks the videos whose host isn't approved. For a stream (`.m3u8`), the tool reads the playlist first and checks that every part of it comes from an approved host that robots.txt allows, because ffmpeg fetches those parts too. A stream with one part elsewhere is skipped.
 
 The tool detects the language from the opening audio and transcribes a video only when it is English (probability 0.6 or more, `--min-language-prob`). It skips and counts other languages, and it deletes the audio files after use. Each transcript joins its post's text, so the models, the words, the networks, the reading packet and the blog all use it. Rerun `audit` and `analyze` afterwards. The tool never transcribes YouTube videos, because YouTube's terms bar downloading them. It uses their titles and descriptions, and the report says so. Transcripts of ordinary people follow the same quoting rules as their posts.
 
@@ -226,6 +229,14 @@ Newsroom standards, and the reasons for them:
 
 ## Step 10. Build and check the report
 
+Before the report, check that the posts the blog post links to still exist:
+
+```bash
+python titus_scraper.py recheck --data runs/blm        # reads outputs/blog.md, or pass --blog PATH
+```
+
+It asks Mastodon and Bluesky whether each linked post can still be read, deletes the ones that are gone (or whose author has opted out since) with everything built from them, and lists their links. Remove those links and any paraphrase of them from the blog post, then rerun `audit`, `analyze` and `digest`. `--all` checks every social post in the data (up to `--max`, 500 by default). Other platforms need a key to check, so `recheck` lists their links for you to open by hand.
+
 ```bash
 python titus_scraper.py report --data runs/blm --blog runs/blm/outputs/blog.md \
   --title "The headline from blog.md" --author "Name" --out runs/blm/outputs/report.pdf
@@ -243,7 +254,7 @@ For a PDF, render a few pages to images (`pdftoppm -r 60 -png report.pdf page`) 
 
 - Never publish the raw dataset or the run folder. Share the code, the protocol, the query dictionary and aggregate tables.
 - YouTube's developer policies limit how long you may keep API data. The script deletes YouTube items 30 days after collection, every time a command loads the posts. Rerun `analyze` and `report` when it says it deleted some. `purge --platform NAME --older-than-days N` does the same for any other source.
-- A deletion request: `python titus_scraper.py purge --data runs/blm --author HANDLE`, then rerun `analyze` and `report`.
+- A deletion request: `python titus_scraper.py purge --data runs/blm --author HANDLE`. The purge reaches every file built from the posts: cached article text, transcripts and the video list, the cleaned and analysed tables, the coder sheets, the reading packet, the source list, the headlines, and any saved responses for that platform. `report` and `digest` then refuse to run until `analyze` has run again, so nothing deleted reaches a reader. Check the blog post for quotes or paraphrases of the deleted items too.
 
 ## Comparing two topics
 

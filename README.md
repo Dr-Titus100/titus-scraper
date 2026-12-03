@@ -36,7 +36,8 @@ When a source needs a key or login that isn't set, the run skips it and carries 
 - A report that holds the blog post by default, as a PDF or, with `report --format`, as Microsoft Word (.docx), Markdown, a self-contained HTML page or LaTeX (.tex), with seven key figures and their explanations (posts over time, an oval word cloud, the most used words, the word network, the hashtag network, the tone of coverage by platform and sentiment over time) and the 10 most relevant sources linked. `report --full` adds the analysis report, and `--max-sources` changes the number of sources
 - Robustness checks that recompute the headline numbers on other reasonable versions of the data
 - Two-coder validation with Cohen's kappa, Krippendorff's alpha, macro-F1, per-class scores and error-corrected shares
-- `purge` for platform retention rules and deletion requests
+- `purge` for platform retention rules and deletion requests, reaching every file built from the deleted posts
+- `recheck` before publishing, to drop posts that were deleted since collection
 
 ## Install
 
@@ -168,7 +169,7 @@ Set these as environment variables for the sources you use: `BSKY_HANDLE` and `B
 
 ## Using it responsibly
 
-Read [references/ethics.md](skills/titus-scraper/references/ethics.md) before publishing. In short: lead with aggregates, name and quote public figures and organisations but not ordinary users, never publish the raw dataset, honour deletion requests with `purge`, and follow each source's terms. YouTube items are deleted automatically 30 days after collection. Platform rules change often, so check each source's terms before each study and record the check in `sources.csv`.
+Read [references/ethics.md](skills/titus-scraper/references/ethics.md) before publishing. In short: lead with aggregates, name and quote public figures and organisations but not ordinary users, never publish the raw dataset, honour deletion requests with `purge`, run `recheck` before publishing, and follow each source's terms. YouTube items are deleted automatically 30 days after collection. Platform rules change often, so check each source's terms before each study and record the check in `sources.csv`.
 
 ## Repository layout
 
