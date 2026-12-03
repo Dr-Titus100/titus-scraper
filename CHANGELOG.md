@@ -16,6 +16,19 @@ Compliance fixes, part 1 of 3, from two outside reviews of the code.
 - `protego` joins the requirements.
 - The self-test covers the blocked list, robots.txt failures, redirects to blocked or disallowed pages, raw capture, approvals, `init --approve`, the dry run, news without a country, Medium summaries and the YouTube expiry.
 
+Compliance fixes, part 2 of 3.
+
+- `purge` reaches every file built from the deleted posts: cached article text, transcripts and the video list, the cleaned and analysed tables, the coder sheets (`key.csv`, `coder_A.csv`, `coder_B.csv`, `adjudicate.csv`), the reading packet, the source list and the headlines. An author or post purge also deletes that platform's saved responses. `report` and `digest` refuse to run after a purge until `analyze` has run again. The manifest lists the files each purge changed.
+- New `recheck` command, for use before publishing. It checks that the Mastodon and Bluesky posts the blog post links to (or, with `--all`, every social post) can still be read, deletes the ones that are gone or whose author has opted out since, and lists their links to remove. It writes `outputs/recheck.json`.
+- Mastodon: authors who opt out are skipped and counted in the manifest. That covers accounts marked `noindex` or `indexable: false`, and bios, profile fields or posts with #nobot, #noindex, #nosearch or #noarchive. An account study of an author who opted out stops with a message.
+- `collect`, `fetch-text` and `recheck` stop when `TITUS_SCRAPER_CONTACT` is not set. Before, only `fetch-text` needed it.
+- `Retry-After` is read in both forms, seconds or an HTTP date. The wait applies to every worker calling that host, and a host that asks for more than 5 minutes is left alone for the rest of the run. Workers share one queue per host, so parallel reads never go faster than the host's interval.
+- No run sends more than 2,000 requests to one host. `collect --max-requests-per-site` and `fetch-text --max-requests-per-site` change the number. Requests to private, local, loopback and link-local addresses, and to anything other than http and https, are refused.
+- Daily limits are counted per day (UTC) in `~/.titus_scraper/usage.json` (or the file `TITUS_SCRAPER_USAGE` names), shared by every run folder: 500 calls for NYT and the Guardian, 100 searches and 10,000 calls for YouTube. A source that reaches its limit stops with the status `daily limit`.
+- `transcribe` reads video only from hosts with an approved `video:<domain>` row in `sources.csv`. `init --video DOMAIN` adds one. For an HLS stream it reads the playlists first and skips the video when any playlist or segment comes from a host that isn't approved or that robots.txt disallows. `videos` marks the videos whose host isn't approved.
+- `collect --type user` needs `--public-figure "why"`, the reason the account belongs to a public figure, an organisation or an outlet. The reason is kept in the manifest.
+- The self-test covers both `Retry-After` forms, a long `Retry-After`, shared cooldowns, private addresses, the site budget, daily limits, Mastodon opt-outs, `--type user` without `--public-figure`, a run without a contact, purges reaching derived files, the stale-output check, stream checks and `recheck`. It keeps its daily counts in its own folder.
+
 ## 2.3.2 (30 November 2026)
 
 - `collect --max-posts N` caps the number of posts across all sources together. The budget is shared evenly among the sources that can run, a source that returns fewer passes the rest of its share on, and a source that returns more keeps posts spread across the window. It replaces the default cap of 5,000 posts per search string on each source, which still applies when no number is given. `manifest.jsonl` records each source's share. SKILL.md tells Claude to turn a number given in plain words ("I need 100 posts") into `--max-posts`.

@@ -49,7 +49,9 @@ robots.txt is read as RFC 9309 sets out (with the protego parser). A 404 means t
 | Threads (`threads`) | keyword search back to July 2023 | 2,200 queries a day | searching other people's posts needs Meta's approval of `threads_keyword_search` | `me`, or `handle:keyword` |
 | Instagram (`instagram`) | hashtag media from the last 24 hours, Business and Creator accounts | 30 hashtags per 7 days | Business or Creator account and Public Content Access review | username |
 
-Mastodon servers have their own rules. Some forbid research collection. Read each server's about page and drop servers that refuse with `--mastodon-server`.
+Mastodon servers have their own rules. Some forbid research collection. Read each server's about page and drop servers that refuse with `--mastodon-server`. The script skips the posts of authors who opt out (an account marked `noindex` or not `indexable`, or #nobot, #noindex, #nosearch or #noarchive in the bio, profile fields or post) and counts them in the manifest.
+
+Every source stops at its stated daily limit: 500 calls for NYT and the Guardian, 100 searches and 10,000 calls for YouTube. The count is kept per day (UTC) in `~/.titus_scraper/usage.json`, shared by every run folder. Every host gets at most 2,000 requests in one run (`--max-requests-per-site`), and the run honours `Retry-After` in both its forms.
 
 ## News
 
@@ -105,7 +107,7 @@ Medium tag feeds (`medium.com/feed/tag/<tag>`) and WordPress.com tag feeds (`wor
 
 ## Videos
 
-`videos` lists posts with a video. `transcribe --approved` reads the audio of direct video files and streams (Mastodon attachments, Bluesky videos, links to .mp4 files) with ffmpeg and transcribes it on the user's computer with faster-whisper, English only. YouTube videos are not transcribed, because YouTube's terms bar downloading them and its caption download needs the channel owner's permission.
+`videos` lists posts with a video. `transcribe --approved` reads the audio of direct video files and streams (Mastodon attachments, Bluesky videos, links to .mp4 files) with ffmpeg and transcribes it on the user's computer with faster-whisper, English only. It reads only from hosts with an approved `video:<domain>` row in `sources.csv` (add one with `init --video DOMAIN`). For a stream it checks every playlist and segment host first, and skips the video when any of them is not approved or robots.txt disallows it. YouTube videos are not transcribed, because YouTube's terms bar downloading them and its caption download needs the channel owner's permission.
 
 ## Keys: how to add them
 
