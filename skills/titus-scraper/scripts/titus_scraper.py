@@ -1,14 +1,14 @@
 """titus_scraper: study a hashtag, topic or public account across public posts and news.
 
-It collects through official APIs, publisher feeds and sitemaps, keeps every raw response and a
-request log, cleans the text, audits data quality, runs the analysis with intervals and robustness
+It collects through official APIs, publisher feeds and sitemaps from the sources approved in the
+study's sources.csv, keeps a request log (raw responses only with --keep-raw), cleans the text, audits data quality, runs the analysis with intervals and robustness
 checks, supports two-coder validation, and builds one PDF that holds the blog post and the report.
 
 Commands (run `python titus_scraper.py <command> -h` for options):
   init        write the protocol and source registry templates for a new study
   check       which sources your keys unlock
   collect     search a hashtag, topic or account on the sources you name
-  fetch-text  fill in article text for news domains you allow (robots.txt, paywall and terms checks)
+  fetch-text  fill in article text for the news domains approved in sources.csv (robots.txt, paywall and terms checks)
   audit       clean the data and write the data-quality report, before any model runs
   analyze     clean, filter, and run every analysis
   digest      write the reading packet: news and posts to read before the numbers
@@ -39,7 +39,6 @@ import sys
 import threading
 import unicodedata
 import urllib.parse
-import urllib.robotparser
 import zlib
 from collections import Counter
 from dataclasses import asdict, dataclass, field
@@ -125,6 +124,7 @@ def save_posts(posts: list[Post], data_dir, tag: str) -> Path | None:
 
 
 def load_posts(data_dir) -> pd.DataFrame:
+    expire_youtube(data_dir)
     files = sorted((Path(data_dir) / "raw").glob("*.parquet"))
     if not files:
         return pd.DataFrame(columns=COLUMNS)
@@ -271,6 +271,65 @@ class HTTPError(Exception):
         self.status, self.url, self.body = status, url, body
 
 
+class Blocked(HTTPError):
+    """A request the skill refused to send: the site is blocked (SITE_RULES) or robots.txt disallows the URL."""
+
+    def __init__(self, url: str, why: str, kind: str = "policy"):
+        Exception.__init__(self, f"refused {redact(url)}: {why}")
+        self.status, self.url, self.body, self.why, self.kind = 0, url, why, why, kind
+
+
+# Sites the skill never reads, or reads only for headlines, whatever the study. Every collector sends its
+# requests through Http, and Http checks this table before each request and after each redirect.
+# Each entry gives the level, the reason and the date of the review that added it.
+#   block      no request at all, not even robots.txt
+#   headlines  titles and short summaries from feeds and sitemaps only: never the article page, never full feed text
+#   api        the official API host of a blocked site. It stays open under the API's own terms
+# Never relax an entry without reading the site's current terms, and record the date you read them.
+SITE_RULES = {
+    "news.google.com": ("block", "Google News: its robots.txt disallows the /rss/ feeds and Google's terms bar automated queries", "2026-12-03"),
+    "reuters.com": ("block", "Reuters' terms restrict automated collection and text and data mining", "2026-12-03"),
+    "apnews.com": ("block", "AP's terms restrict automated collection and text and data mining", "2026-12-03"),
+    "bbc.co.uk": ("block", "The BBC's terms restrict automated collection and text and data mining", "2026-12-03"),
+    "bbc.com": ("block", "The BBC's terms restrict automated collection and text and data mining", "2026-12-03"),
+    "bbci.co.uk": ("block", "BBC feeds: the BBC's terms restrict automated collection and text and data mining", "2026-12-03"),
+    "aljazeera.com": ("block", "Al Jazeera's terms restrict automated collection and reuse of its content", "2026-12-03"),
+    "nytimes.com": ("block", "NYT's terms bar collecting its pages and feeds by automated means. Use the NYT APIs instead", "2026-12-03"),
+    "api.nytimes.com": ("api", "NYT's official APIs, used under the NYT API terms", "2026-12-03"),
+    "theguardian.com": ("block", "The Guardian's terms restrict text and data mining of its site and feeds", "2026-12-03"),
+    "medium.com": ("headlines", "Medium's terms restrict scraping and text mining of stories", "2026-12-03"),
+    "ghanaweb.com": ("headlines", "GhanaWeb's terms restrict copying its content", "2026-12-03"),
+    "myjoyonline.com": ("headlines", "MyJoyOnline's terms forbid reproducing or copying its content", "2026-12-03"),
+}
+SUMMARY_WORDS = 50          # most words kept from a feed item of a headlines-only site
+ROBOTS_SOURCES = {"feeds", "sitemaps", "news", "blogs", "fetch-text", "transcribe"}   # sources that read websites, not APIs
+REDIRECTS = (301, 302, 303, 307, 308)
+MAX_REDIRECTS = 5
+
+
+def site_rule(url_or_domain: str):
+    """The SITE_RULES entry for a URL or domain as (domain, level, reason, date), or None. The most specific
+    entry wins, so api.nytimes.com stays open while nytimes.com is blocked."""
+    d = domain_of(url_or_domain) if "://" in (url_or_domain or "") else (url_or_domain or "").lower().removeprefix("www.")
+    best = None
+    for key, (level, why, when) in SITE_RULES.items():
+        if (d == key or d.endswith("." + key)) and (best is None or len(key) > len(best[0])):
+            best = (key, level, why, when)
+    return best
+
+
+def policy_refusal(url: str, source: str = "") -> str:
+    """Why the skill must not request this URL for this source, or '' when SITE_RULES allows it."""
+    rule = site_rule(url)
+    if not rule or rule[1] == "api":
+        return ""
+    if rule[1] == "block":
+        return f"{rule[0]} is blocked: {rule[2]}"
+    if rule[1] == "headlines" and source in ("fetch-text", "transcribe"):
+        return f"{rule[0]} is headlines only: {rule[2]}"
+    return ""
+
+
 def redact(url: str) -> str:
     """The URL with API keys and tokens replaced, so logs and the PDF never hold a secret."""
     parts = urllib.parse.urlsplit(url)
@@ -285,9 +344,13 @@ class Http:
     - retries 429 and 5xx with backoff and honours Retry-After. Never retries 401, 402, 403, 404 or 451
     - stops calling a host for the rest of the run after two network failures in a row
     - sends an honest User-Agent (see TITUS_SCRAPER_CONTACT)
-    - when bound to a run folder, writes every response body, gzipped and unchanged, to
-      raw_responses/<source>/ and one line per request to requests.jsonl: time, source, URL with
-      secrets removed, status, bytes, SHA-256, rate-limit headers, attempt and records returned.
+    - refuses every request to a blocked site (SITE_RULES), and for sources that read websites
+      (ROBOTS_SOURCES) every URL that robots.txt disallows. Both checks run again on each redirect,
+      and it follows at most 5 redirects. A refusal raises Blocked and is logged
+    - when bound to a run folder, writes one line per request to requests.jsonl: time, source, URL
+      with secrets removed, status, bytes, SHA-256, rate-limit headers, attempt and records returned.
+      Response bodies are kept (gzipped, unchanged, in raw_responses/<source>/) only when keep_raw
+      is on, which collect --keep-raw does. The SHA-256 in the log still identifies each body.
     Tests replace `transport` with a function that returns canned responses.
     """
 
@@ -299,6 +362,7 @@ class Http:
         self.run_dir: Path | None = None
         self.source = ""
         self.n = 0
+        self.keep_raw = False
         self._local = threading.local()
         self._lock = threading.Lock()
 
@@ -319,7 +383,8 @@ class Http:
         if getattr(self._local, "session", None) is None:
             self._local.session = requests.Session()
         try:
-            r = self._local.session.request(method, url, headers=headers, json=json_body, timeout=self.timeout)
+            r = self._local.session.request(method, url, headers=headers, json=json_body, timeout=self.timeout,
+                                            allow_redirects=False)      # each redirect is checked in request()
         except requests.RequestException as e:
             return 599, {}, f"network error: {type(e).__name__}".encode()
         return r.status_code, dict(r.headers), r.content
@@ -344,12 +409,43 @@ class Http:
         path.write_bytes(gzip.compress(body))
         return str(path.relative_to(self.run_dir))
 
+    def _guard(self, url: str):
+        """Raises Blocked when SITE_RULES or robots.txt forbids this URL for the current source."""
+        why, kind = policy_refusal(url, self.source), "policy"
+        if not why and self.source in ROBOTS_SOURCES and urllib.parse.urlsplit(url).path != "/robots.txt":
+            ok, delay = ROBOTS.check(url)
+            host = urllib.parse.urlsplit(url).netloc
+            if not ok:
+                why, kind = "robots.txt disallows this URL for titus-scraper, or robots.txt could not be read", "robots"
+            elif delay:
+                self.host_interval[host] = max(self.host_interval.get(host, self.min_interval), delay)
+        if why:
+            self._log({"time": datetime.now(timezone.utc).isoformat(), "source": self.source, "method": "-",
+                       "url": redact(url), "status": "refused", "why": why})
+            raise Blocked(url, why, kind)
+
     def request(self, method: str, url: str, params: dict | None = None, headers: dict | None = None,
                 json_body=None, tries: int = 5, records=None, keep_raw: bool = True) -> tuple[int, dict, bytes]:
         if params:
             q = urllib.parse.urlencode([(k, v) for k, v in params.items() if v is not None and v != ""], doseq=True)
             url = url + ("&" if "?" in url else "?") + q
         hdrs = {"User-Agent": user_agent(), **(headers or {})}
+        for hop in range(MAX_REDIRECTS + 1):
+            self._guard(url)
+            status, rh, body = self._attempts(method, url, hdrs, json_body, tries, records, keep_raw and self.keep_raw, hop)
+            if status not in REDIRECTS:
+                return status, rh, body
+            if not rh.get("location"):
+                raise HTTPError(status, url, "redirect without a Location header")
+            nxt = urllib.parse.urljoin(url, rh["location"])
+            if urllib.parse.urlsplit(nxt).netloc != urllib.parse.urlsplit(url).netloc:   # never carry credentials to another host
+                hdrs = {k: v for k, v in hdrs.items() if k.lower() not in ("authorization", "cookie")}
+            if status in (301, 302, 303) and method == "POST":
+                method, json_body = "GET", None
+            url = nxt
+        raise HTTPError(310, url, f"more than {MAX_REDIRECTS} redirects")
+
+    def _attempts(self, method, url, hdrs, json_body, tries, records, keep_raw, hop) -> tuple[int, dict, bytes]:
         host = urllib.parse.urlsplit(url).netloc
         if host in self.down:
             raise HTTPError(599, url, f"skipped: {host} was unreachable earlier in this run")
@@ -361,6 +457,12 @@ class Http:
                      "url": redact(url), "status": status, "bytes": len(body or b""),
                      "sha256": hashlib.sha256(body or b"").hexdigest(), "attempt": attempt + 1,
                      "rate_limit": {k: rh[k] for k in RATE_HEADERS if k in rh}}
+            if hop:
+                entry["redirect_hop"] = hop
+            if status in REDIRECTS:
+                entry["redirect_to"] = redact(urllib.parse.urljoin(url, rh.get("location", "")))
+                self._log(entry)
+                return status, rh, body
             if status < 400:
                 n = records(body) if records else None
                 entry["records"] = n
@@ -958,6 +1060,9 @@ def parse_feed(raw: bytes, feed_url: str, label: str) -> list[Post]:
             continue
         if gnews:
             body = ""                       # the description repeats the headline and links to Google
+        rule = site_rule(link or feed_url) or site_rule(feed_url)
+        if rule and rule[1] == "headlines":  # SITE_RULES: title and a short summary, never the full text
+            body = " ".join(_strip_html(txt(it, "description", "summary")).split()[:SUMMARY_WORDS])
         words = len(body.split())
         if label == "news" or gnews:
             kind = "article" if words > 120 else "summary" if words else "headline"
@@ -972,73 +1077,45 @@ def parse_feed(raw: bytes, feed_url: str, label: str) -> list[Post]:
 
 
 # Feeds that outlets publish. Feed addresses change; when one fails, find the outlet's current feed on its site.
+# The BBC, Guardian, NYT and Al Jazeera feeds were removed: SITE_RULES blocks those sites.
 OUTLET_FEEDS = {
-    "bbc": "https://feeds.bbci.co.uk/news/rss.xml",
     "npr": "https://feeds.npr.org/1001/rss.xml",
-    "guardian": "https://www.theguardian.com/world/rss",
-    "nytimes": "https://rss.nytimes.com/services/xml/rss/nyt/HomePage.xml",
-    "nytimes-us": "https://rss.nytimes.com/services/xml/rss/nyt/US.xml",
-    "nytimes-politics": "https://rss.nytimes.com/services/xml/rss/nyt/Politics.xml",
-    "aljazeera": "https://www.aljazeera.com/xml/rss/all.xml",
     "pbs": "https://www.pbs.org/newshour/feeds/rss/headlines",
 }
-
-# Outlets that --outlet can search by name through a Google News feed limited to the site. Use this to
-# discover headlines only: items carry headline, outlet and date, and Google's terms apply to the feed.
-OUTLET_SITES = {
-    "ap": "apnews.com", "reuters": "reuters.com", "nytimes": "nytimes.com", "washingtonpost": "washingtonpost.com",
-    "wsj": "wsj.com", "usatoday": "usatoday.com", "latimes": "latimes.com", "cnn": "cnn.com", "foxnews": "foxnews.com",
-    "msnbc": "msnbc.com", "nbc": "nbcnews.com", "cbs": "cbsnews.com", "abc": "abcnews.go.com", "npr": "npr.org",
-    "pbs": "pbs.org", "politico": "politico.com", "thehill": "thehill.com", "axios": "axios.com",
-    "bloomberg": "bloomberg.com", "newsweek": "newsweek.com", "time": "time.com", "theatlantic": "theatlantic.com",
-    "propublica": "propublica.org", "nationalreview": "nationalreview.com", "bbc": "bbc.com",
-    "guardian": "theguardian.com", "aljazeera": "aljazeera.com", "independent": "independent.co.uk", "cbc": "cbc.ca",
-    "abc-au": "abc.net.au", "dw": "dw.com", "france24": "france24.com", "ghanaweb": "ghanaweb.com",
-    "myjoyonline": "myjoyonline.com", "citinewsroom": "citinewsroom.com", "graphic": "graphic.com.gh",
-    "modernghana": "modernghana.com", "punch": "punchng.com", "premiumtimes": "premiumtimesng.com",
-    "nation-ke": "nation.africa", "dailymaverick": "dailymaverick.co.za", "news24": "news24.com",
-}
-
-
-def google_news_feed(term: str, days: int, site: str | None = None) -> str:
-    """Google News search feed: about the last `days` days (30 at most), up to about 100 items."""
-    q = term + (f" site:{site}" if site else "") + f" when:{max(1, min(days, 30))}d"
-    return "https://news.google.com/rss/search?" + urllib.parse.urlencode({"q": q, "hl": "en-US", "gl": "US", "ceid": "US:en"})
-
 
 class Feeds(Collector):
     """RSS and Atom feeds that sites publish for machines to read: personal blogs, Medium authors,
     publications and tags, Substack, WordPress, Ghost, and news section feeds.
       --feed URL or label=URL   any feed
-      --outlet NAME             an outlet's own feed (OUTLET_FEEDS) or, for OUTLET_SITES, a Google News
-                                search limited to that site
-      --site DOMAIN             a Google News search limited to any other site
-      --google-news             a Google News search across all outlets
-    Feeds carry only recent items, and Google News feeds reach back about 30 days, so run collect on
-    a schedule to build a history. The analyze step keeps only items that match the query."""
+      --outlet NAME             an outlet's own feed (OUTLET_FEEDS)
+    Each feed's site needs a site:<domain> row approved in sources.csv, and robots.txt is checked for
+    every feed and every redirect. Feeds carry only recent items, so run collect on a schedule to build
+    a history. The analyze step keeps only items that match the query."""
     platform = "feeds"
     needs = ()
 
-    def __init__(self, urls=None, outlets=None, sites=None, google_news=False):
+    @staticmethod
+    def resolve(urls=None, outlets=None) -> list[tuple[str, str]]:
+        """(label, URL) for each --feed, FEED_URLS entry and --outlet."""
         urls = [u.strip() for u in list(urls or []) + os.environ.get("FEED_URLS", "").split(",") if u.strip()]
-        self.feeds, self.sites, self.google_news = [], [], google_news
+        feeds = []
         for u in urls:
             label, sep, rest = u.partition("=")
             if sep and "://" not in label:
-                self.feeds.append((label.strip(), rest.strip()))
+                feeds.append((label.strip(), rest.strip()))
             else:
-                self.feeds.append(("medium" if domain_of(u).endswith("medium.com") else "web", u))
+                feeds.append(("medium" if domain_of(u).endswith("medium.com") else "web", u))
         for name in [o.strip().lower() for o in (outlets or []) if o.strip()]:
-            if name not in OUTLET_FEEDS and name not in OUTLET_SITES:
-                raise NotImplementedError(f"feeds: unknown outlet '{name}'. Known: {', '.join(sorted(set(OUTLET_FEEDS) | set(OUTLET_SITES)))}. "
-                                          "Or pass --site DOMAIN or --feed URL.")
-            if name in OUTLET_FEEDS:
-                self.feeds.append(("news", OUTLET_FEEDS[name]))
-            if name in OUTLET_SITES:
-                self.sites.append(OUTLET_SITES[name])
-        self.sites += [x.strip().lower().removeprefix("www.") for x in (sites or []) if x.strip()]
-        if not (self.feeds or self.sites or google_news):
-            raise NotImplementedError("feeds: pass --feed URL, --outlet NAME, --site DOMAIN or --google-news")
+            if name not in OUTLET_FEEDS:
+                raise NotImplementedError(f"feeds: unknown outlet '{name}'. Known: {', '.join(sorted(OUTLET_FEEDS))}. "
+                                          "The BBC, Guardian, NYT and Al Jazeera feeds are blocked (SITE_RULES). Or pass --feed URL.")
+            feeds.append(("news", OUTLET_FEEDS[name]))
+        return feeds
+
+    def __init__(self, urls=None, outlets=None, feeds=None):
+        self.feeds = list(feeds) if feeds is not None else self.resolve(urls, outlets)
+        if not self.feeds:
+            raise NotImplementedError("feeds: pass --feed URL or --outlet NAME, for a site approved in sources.csv")
 
     def _read(self, feeds, qtype, qval, since, until, limit):
         out, seen = [], set()
@@ -1046,7 +1123,7 @@ class Feeds(Collector):
             try:
                 raw = HTTP.get_text(url).encode("utf-8")
                 items = parse_feed(raw, url, label)
-            except Exception as e:       # one dead feed should not stop the others
+            except Exception as e:       # one dead feed should not stop the others; a refusal is logged by Http
                 log.warning("feed failed: %s (%s)", redact(url), e)
                 continue
             for p in items:
@@ -1056,19 +1133,8 @@ class Feeds(Collector):
                     out.append(p)
         return out[:limit]
 
-    def _search_feeds(self, terms, since, until):
-        days = max(1, (datetime.fromisoformat(until.replace("Z", "+00:00")) - datetime.fromisoformat(since.replace("Z", "+00:00"))).days)
-        combined = "(" + " OR ".join(terms) + ")" if len(terms) > 1 else terms[0]
-        feeds = [("news", google_news_feed(combined, days))] if self.google_news else []
-        feeds += [("news", google_news_feed(combined, days, site)) for site in dict.fromkeys(self.sites)]
-        if feeds and days > 30:
-            log.warning("Google News feeds reach back about 30 days. Run collect again later for a longer series.")
-        return feeds
-
     def hashtag(self, tags, since, until, limit):
-        terms = list(dict.fromkeys(tags + list(getattr(self, "phrases", []))))
-        return self._read(self.feeds + (self._search_feeds([f'"{t}"' if " " in t else t for t in terms], since, until) if terms else []),
-                          "hashtag", ",".join(tags), since, until, limit)
+        return self._read(self.feeds, "hashtag", ",".join(tags), since, until, limit)
 
     def topic(self, phrases, since, until, limit):
         return []                  # hashtag() already read every feed, and analyze filters the items
@@ -1172,11 +1238,6 @@ class Mastodon(Collector):
 
 # --------------------------------------------------------------------------- news websites: sitemaps and full text
 
-# Outlets whose terms forbid automated collection of their pages. They are read only through official
-# APIs or feeds. Add an entry when you find such a clause, and never remove one without reading the terms.
-NO_FETCH = {
-    "nytimes.com": "NYT's terms bar collecting content by automated means. Use the NYT APIs instead.",
-}
 ROBOTS_AGENT = "titus-scraper"
 
 
@@ -1194,33 +1255,49 @@ def _domain_in(domain: str, domains) -> str | None:
 
 
 class RobotsCache:
-    """robots.txt per site. A missing robots.txt allows; a blocked one (401 or 403) forbids."""
+    """robots.txt per site, read as RFC 9309 sets out, with protego: wildcards (* and $), the longest
+    matching rule wins, and Allow wins a tie. A 404 or another 4xx answer means the site has no rules. A
+    401, 403 or 429 answer, a 5xx answer, a network failure or a refused redirect means the whole site is
+    off limits until robots.txt can be read (fail closed). Up to 5 redirects are followed, each one
+    checked. Rules are kept for at most 24 hours."""
+    TTL = 24 * 3600
 
     def __init__(self):
         self.cache: dict = {}
 
-    def parser(self, url: str):
+    def clear(self):
+        self.cache.clear()
+
+    def rules(self, url: str):
         parts = urllib.parse.urlsplit(url)
         base = f"{parts.scheme}://{parts.netloc}"
-        if base not in self.cache:
-            rp = urllib.robotparser.RobotFileParser()
-            try:
-                rp.parse(HTTP.get_text(base + "/robots.txt", tries=2).splitlines())
-            except HTTPError as e:
-                if e.status in (401, 403):
-                    rp.disallow_all = True
-                else:
-                    rp.allow_all = True
-            self.cache[base] = rp
-        return self.cache[base]
+        hit = self.cache.get(base)
+        if hit and time.monotonic() - hit[0] < self.TTL:
+            return hit[1]
+        try:
+            from protego import Protego
+        except ImportError as e:
+            raise SystemExit("titus-scraper reads robots.txt with protego. Install it: pip install protego") from e
+        try:
+            rules = Protego.parse(HTTP.get_text(base + "/robots.txt", tries=2, keep_raw=False))
+        except HTTPError as e:
+            rules = "deny" if e.status in (0, 401, 403, 429) or e.status >= 500 else "allow"
+        self.cache[base] = (time.monotonic(), rules)
+        return rules
 
     def check(self, url: str) -> tuple[bool, float]:
-        rp = self.parser(url)
-        delay = rp.crawl_delay(ROBOTS_AGENT) or rp.crawl_delay("*")
-        return rp.can_fetch(ROBOTS_AGENT, url), float(delay or 0)
+        """(allowed, crawl delay in seconds) for this URL and the titus-scraper user agent."""
+        rules = self.rules(url)
+        if isinstance(rules, str):
+            return rules == "allow", 0.0
+        return bool(rules.can_fetch(url, ROBOTS_AGENT)), float(rules.crawl_delay(ROBOTS_AGENT) or 0)
 
     def sitemaps(self, url: str) -> list[str]:
-        return list(self.parser(url).site_maps() or [])
+        rules = self.rules(url)
+        return [] if isinstance(rules, str) else list(rules.sitemaps)
+
+
+ROBOTS = RobotsCache()
 
 
 def _slug_title(url: str) -> str:
@@ -1278,7 +1355,7 @@ class Sitemaps(Collector):
         self.urls = [u.strip() for u in (sitemaps or []) if u.strip()]
         if not (self.sites or self.urls):
             raise NotImplementedError("sitemaps: pass --site DOMAIN (for example ghanaweb.com) or --sitemap URL")
-        self.query, self.max_sitemaps, self.robots = query, max_sitemaps, RobotsCache()
+        self.query, self.max_sitemaps, self.robots = query, max_sitemaps, ROBOTS
 
     def _pages(self, start_urls, since, until):
         queue, seen, pages, n = list(start_urls), set(), [], 0
@@ -1441,6 +1518,22 @@ def discover_feeds(page: str, base: str) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+def news_candidates(countries=None, sites=None, registry: list | None = None) -> list[tuple[str, str, str]]:
+    """(domain, outlet, country) for the outlets of the named countries plus each named site. With no
+    country and no site, the list is empty: the skill never reads every outlet by default."""
+    reg = list(registry) if registry is not None else WORLD_NEWS
+    want = {c.strip().lower() for c in (countries or []) if c.strip()}
+    if want:
+        reg = [r for r in reg if "all" in want or r[2].lower() in want or any(w in r[2].lower() for w in want)]
+    elif registry is None:
+        reg = []
+    extra = [x.strip().lower().removeprefix("www.") for x in (sites or []) if x.strip()]
+    out = {r[0]: tuple(r) for r in reg}
+    for d in extra:
+        out.setdefault(d, (d, outlet_name(d), outlet_country(d)))
+    return list(out.values())
+
+
 class News(Collector):
     """English-language news sites worldwide (WORLD_NEWS, filtered with --country), plus any site given
     with --site. For each site it reads the sitemaps that robots.txt lists (news sitemaps first) and the
@@ -1452,17 +1545,17 @@ class News(Collector):
 
     def __init__(self, query: Query | None, countries=None, sites=None, sitemaps_per_site: int = 6, workers: int = 8,
                  registry: list | None = None):
-        reg = registry if registry is not None else WORLD_NEWS
-        want = {c.strip().lower() for c in (countries or []) if c.strip()}
-        if want and "all" not in want:
-            reg = [r for r in reg if r[2].lower() in want or any(w in r[2].lower() for w in want)]
-        extra = [x.strip().lower().removeprefix("www.") for x in (sites or []) if x.strip()]
-        self.sites = list(dict.fromkeys([r[0] for r in reg] + extra))
+        reg = news_candidates(countries, sites, registry)
+        blocked = [r[0] for r in reg if (site_rule(r[0]) or ("", ""))[1] == "block"]
+        if blocked:
+            log.warning("news: %s blocked by SITE_RULES, skipped", ", ".join(blocked))
+        reg = [r for r in reg if r[0] not in blocked]
+        self.sites = [r[0] for r in reg]
         self.names = {r[0]: (r[1], r[2]) for r in reg}
         if not self.sites:
-            raise NotImplementedError(f"news: no outlets match --country {', '.join(sorted(want))}. "
+            raise NotImplementedError("news: no outlet to read. Name countries with --country or sites with --site. "
                                       f"Countries known: {', '.join(sorted({r[2] for r in WORLD_NEWS}))}")
-        self.query, self.per_site, self.workers, self.robots = query, sitemaps_per_site, workers, RobotsCache()
+        self.query, self.per_site, self.workers, self.robots = query, sitemaps_per_site, workers, ROBOTS
         self.site_report: dict = {}
 
     def _feeds(self, site, since, until):
@@ -1473,6 +1566,8 @@ class News(Collector):
         HTTP.host_interval[urllib.parse.urlsplit(home).netloc] = max(2.0, delay)
         try:
             feeds = discover_feeds(HTTP.get_text(home, headers={"Accept": "text/html"}, tries=2, keep_raw=False), home)
+        except Blocked as e:
+            return [], e.why
         except HTTPError as e:
             return [], ("could not connect (network error or the site is down)" if e.status == 599 else f"home page answered HTTP {e.status}")
         feeds = [f for f in feeds if "comments" not in f.lower()][:3] or [home + "feed", home + "rss"]
@@ -1551,7 +1646,7 @@ class Blogs(Collector):
         return list(dict.fromkeys(x for x in out if x))
 
     def _read(self, slugs, qtype, qval, since, until, limit):
-        robots, out, seen = RobotsCache(), [], set()
+        robots, out, seen = ROBOTS, [], set()
         for slug in slugs:
             for label, url in (("medium", f"https://medium.com/feed/tag/{slug}"), ("blog", f"https://wordpress.com/tag/{slug}/feed/")):
                 if not robots.check(url)[0]:
@@ -1629,6 +1724,14 @@ def access_report(data: Path) -> str:
                   f"How to get access: {h.get('get', 'See the source documentation.')} ({h.get('url', '')})", "",
                   "Set these environment variables: " + ", ".join(f"`{v}`" for v in h.get("vars", [])) + ".", ""]
         L += [SET_KEYS_HOWTO, ""]
+    unapproved = [r for r in last.values() if r.get("status") == "not approved"]
+    if unapproved:
+        L += ["## Not approved in sources.csv", "",
+              "collect reads only the sources approved in the run folder's sources.csv. To add one, read its terms, then set "
+              "decision=approve, date_checked and reviewer on its row (restricted sources also need approval_ref).", "",
+              "| Source | Why |", "|---|---|"]
+        L += [f"| {r['platform']} | {str(r.get('error', '')).replace('|', '/')[:220]} |" for r in unapproved]
+        L.append("")
     closed = [r for r in last.values() if r.get("status") in ("not available", "error")]
     if closed:
         L += ["## Not reachable or failed", "", "| Source | Status | Why |", "|---|---|---|"]
@@ -1731,17 +1834,20 @@ def extract_text(page: str, url: str = "") -> tuple[str, bool]:
     return text, paywalled
 
 
-def fetch_fulltext(df: pd.DataFrame, allowed: list[str] | None, cache_dir: Path, min_interval=10.0, max_per_domain=200,
+def fetch_fulltext(df: pd.DataFrame, allowed: list[str], cache_dir: Path, min_interval=10.0, max_per_domain=200,
                    workers: int = 8):
-    """Fills in article text for news and blog rows. `allowed` lists the domains to read, or None for
-    every public site in the data. A page is fetched only when the domain is not on NO_FETCH (sites whose
-    terms bar automated reading), robots.txt allows the URL, TITUS_SCRAPER_CONTACT is set, and the page
-    is not a paywall or login wall. It never logs in, sends cookies, runs JavaScript or changes identity
-    to get around a block. A 401, 402, 403, 429 or 451 answer stops all fetches from that domain for the
-    run. Domains are read in parallel, each one slowly. Returns (updated rows, per-domain report)."""
+    """Fills in article text for news and blog rows from the domains in `allowed` (fetch-text passes the
+    fulltext: rows approved in sources.csv). A page is fetched only when its site is neither blocked nor
+    headlines-only (SITE_RULES), robots.txt allows the URL and every redirect, TITUS_SCRAPER_CONTACT is
+    set, and the page is not a paywall or login wall. Text cached by an earlier run is reused only after
+    the same checks pass. It never logs in, sends cookies, runs JavaScript or changes identity to get
+    around a block. A 401, 402, 403, 429 or 451 answer stops all fetches from that domain for the run.
+    Domains are read in parallel, each one slowly. Returns (updated rows, per-domain report)."""
     if not os.environ.get(CONTACT_ENV, "").strip():
         raise SystemExit(f"Set {CONTACT_ENV} to your email or website first, so each request says who is asking.")
-    robots = RobotsCache()
+    if not allowed:
+        raise SystemExit("fetch-text reads only the domains approved in sources.csv (rows fulltext:<domain>).")
+    robots = ROBOTS
     cache_dir.mkdir(parents=True, exist_ok=True)
     news = df[df["kind"].isin(["headline", "summary", "article", "post"]) & df["url"].str.startswith("http")
               & ~df["fulltext_status"].isin(["api", "fetched", "feed"])
@@ -1755,11 +1861,10 @@ def fetch_fulltext(df: pd.DataFrame, allowed: list[str] | None, cache_dir: Path,
         stopped = None
         for r in items:
             status = None
-            if "news.google.com" in dom:
-                status = "blocked:google-news-redirect"
-            elif _domain_in(dom, NO_FETCH):
-                status, rep["why"] = "blocked:outlet-terms", NO_FETCH[_domain_in(dom, NO_FETCH)]
-            elif allowed is not None and not _domain_in(dom, allowed):
+            refusal = policy_refusal(r.url, "fetch-text")
+            if refusal:
+                status, rep["why"] = "blocked:site-policy", refusal
+            elif not _domain_in(dom, allowed):
                 rep["skipped"]["not-allowed"] += 1
                 continue
             elif stopped:
@@ -1769,27 +1874,28 @@ def fetch_fulltext(df: pd.DataFrame, allowed: list[str] | None, cache_dir: Path,
                 status = "blocked:per-domain-cap"
             if status is None:
                 cached = cache_dir / f"{stable_id(r.url)}.txt"
-                if cached.exists():
+                ok, delay = robots.check(r.url)
+                if not ok:
+                    status = "blocked:robots.txt"
+                elif cached.exists():
                     text = cached.read_text(encoding="utf-8")
                 else:
-                    ok, delay = robots.check(r.url)
-                    if not ok:
-                        status = "blocked:robots.txt"
+                    HTTP.host_interval[urllib.parse.urlsplit(r.url).netloc] = max(min_interval, delay)
+                    try:
+                        page = HTTP.get_text(r.url, headers={"Accept": "text/html"}, tries=2)
+                    except Blocked as e:       # a redirect led to a blocked site or a disallowed URL
+                        status = "blocked:robots.txt" if e.kind == "robots" else "blocked:site-policy"
+                    except HTTPError as e:
+                        status = f"blocked:http-{e.status}"
+                        if e.status in (401, 402, 403, 429, 451):
+                            stopped = e.status
+                            log.warning("%s answered %s. No more fetches from it this run.", dom, e.status)
                     else:
-                        HTTP.host_interval[urllib.parse.urlsplit(r.url).netloc] = max(min_interval, delay)
-                        try:
-                            page = HTTP.get_text(r.url, headers={"Accept": "text/html"}, tries=2)
-                        except HTTPError as e:
-                            status = f"blocked:http-{e.status}"
-                            if e.status in (401, 402, 403, 429, 451):
-                                stopped = e.status
-                                log.warning("%s answered %s. No more fetches from it this run.", dom, e.status)
+                        text, paywalled = extract_text(page, r.url)
+                        if paywalled or len(text.split()) < 80:
+                            status = "blocked:paywall-or-too-short"
                         else:
-                            text, paywalled = extract_text(page, r.url)
-                            if paywalled or len(text.split()) < 80:
-                                status = "blocked:paywall-or-too-short"
-                            else:
-                                cached.write_text(text, encoding="utf-8")
+                            cached.write_text(text, encoding="utf-8")
                 if status is None:
                     title = str(r.text).split("\n", 1)[0]
                     row = df.loc[r.Index].to_dict()
@@ -1826,8 +1932,30 @@ class Closed(Collector):
 COLLECTORS = {"bluesky": Bluesky, "mastodon": Mastodon, "youtube": YouTube, "reddit": Reddit, "threads": Threads,
               "instagram": Instagram, "gdelt": Gdelt, "guardian": Guardian, "nytimes": NYTimes, "feeds": Feeds,
               "sitemaps": Sitemaps, "news": News, "blogs": Blogs}
-# What collect reads when --platforms is not given: every source. Sources without a key are skipped and reported.
-DEFAULT_PLATFORMS = "news,blogs,gdelt,mastodon,bluesky,youtube,reddit,guardian,nytimes,threads"
+# What collect tries when --platforms is not given. Each source still needs an approved row in sources.csv,
+# news needs --country or --site, and sources without a key are skipped and reported.
+DEFAULT_PLATFORMS = "news,blogs,gdelt,mastodon,bluesky,nytimes,threads"
+# Sources that need more than an ordinary approval: approval_ref in sources.csv must name the approval or
+# licence. None of them is in DEFAULT_PLATFORMS.
+RESTRICTED = {
+    "reddit": "Reddit's Responsible Builder Policy says research use needs approval through Reddit for Researchers. "
+              "Put that approval's reference in approval_ref.",
+    "youtube": "The YouTube API Services terms limit how long API data is stored, so the skill deletes YouTube items "
+               "30 days after collection. Put the name of whoever approved this use (an ethics board or a supervisor) in approval_ref.",
+    "guardian": "The Guardian Open Platform terms (clause 6(g)) forbid text and data mining and require deleting content "
+                "within 24 hours. Use it only under a written licence from the Guardian that allows this study, named in approval_ref.",
+}
+# Ready-made approvals that init --approve can write, each with the conditions that come with it.
+PRESET_APPROVALS = {
+    "gdelt": "Preset approval: GDELT DOC 2.0 headlines, links and dates only (no article text), one request every 6 seconds.",
+    "mastodon": "Preset approval: public hashtag timelines and public accounts on the named servers. Honour each author's "
+                "opt-out and deletion requests (purge --author).",
+    "bluesky": "Preset approval: public posts through the official API with your own app password. Remove deleted posts and "
+               "honour deletion requests (purge --author).",
+}
+API_HOSTS = {"bluesky": ["bsky.social"], "youtube": ["www.googleapis.com"], "reddit": ["www.reddit.com", "oauth.reddit.com"],
+             "threads": ["graph.threads.com"], "instagram": ["graph.facebook.com"], "gdelt": ["api.gdeltproject.org"],
+             "guardian": ["content.guardianapis.com"], "nytimes": ["api.nytimes.com"], "blogs": ["medium.com", "wordpress.com"]}
 CLOSED = {"x": "X's API search is paid, and the free tier does not cover research search.",
           "linkedin": "LinkedIn restricts reading member posts to approved partners.",
           "facebook": "Meta offers public-post access only through approved research programs.",
@@ -2362,7 +2490,7 @@ def transcribe_videos(cands: pd.DataFrame, folder: Path, transcriber, fetch_audi
     path = folder / "transcripts.parquet"
     done = pd.read_parquet(path) if path.exists() else pd.DataFrame(columns=["uid", "video_url"])
     seen = set(zip(done["uid"], done["video_url"]))
-    robots, rows = RobotsCache(), []
+    robots, rows = ROBOTS, []
     todo = cands[cands["can_transcribe"]]
     for r in todo.head(limit).itertuples():
         if (r.uid, r.video_url) in seen:
@@ -2371,7 +2499,9 @@ def transcribe_videos(cands: pd.DataFrame, folder: Path, transcriber, fetch_audi
                "model": getattr(transcriber, "name", "custom"), "at": datetime.now(timezone.utc).isoformat()}
         wav = folder / f"{stable_id(r.uid, r.video_url)}.wav"
         try:
-            if not robots.check(r.video_url)[0]:
+            if policy_refusal(r.video_url, "transcribe"):
+                row["status"] = "skipped: " + policy_refusal(r.video_url, "transcribe")
+            elif not robots.check(r.video_url)[0]:
                 row["status"] = "skipped: robots.txt disallows the file"
             else:
                 fetch_audio(r.video_url, wav, max_seconds)
@@ -4481,9 +4611,9 @@ SOURCE_REGISTRY = {
     "mastodon": {"docs": "https://docs.joinmastodon.org/client/public/", "terms": "each server's /about page",
                  "notes": "No single database. Each server sees what its users follow. Some servers require login for hashtag timelines."},
     "youtube": {"docs": "https://developers.google.com/youtube/v3", "terms": "https://developers.google.com/youtube/terms/developer-policies",
-                "notes": "Quota-limited search. The developer policies limit how long API data may be stored: check, and use purge."},
+                "notes": "Restricted. Quota-limited search. Items are deleted 30 days after collection. " + RESTRICTED["youtube"]},
     "reddit": {"docs": "https://www.reddit.com/dev/api/", "terms": "https://redditinc.com/policies/data-api-terms",
-               "notes": "New apps need approval. Terms on retention, model training and commercial use apply."},
+               "notes": "Restricted. " + RESTRICTED["reddit"]},
     "threads": {"docs": "https://developers.facebook.com/docs/threads", "terms": "https://developers.facebook.com/terms",
                 "notes": "keyword_search on other people's posts needs Meta's approval."},
     "instagram": {"docs": "https://developers.facebook.com/docs/instagram-platform", "terms": "https://developers.facebook.com/terms",
@@ -4491,18 +4621,90 @@ SOURCE_REGISTRY = {
     "gdelt": {"docs": "https://blog.gdeltproject.org/gdelt-doc-2-0-api-debuts/", "terms": "https://www.gdeltproject.org/about.html#termsofuse",
               "notes": "About the last 3 months. Headlines and URLs only. Coverage varies by country and outlet."},
     "guardian": {"docs": "https://open-platform.theguardian.com/documentation/", "terms": "https://www.theguardian.com/open-platform/terms-and-conditions",
-                 "notes": "Free developer key for non-commercial use. Full text through the API."},
+                 "notes": "Restricted. " + RESTRICTED["guardian"]},
     "nytimes": {"docs": "https://developer.nytimes.com/apis", "terms": "https://developer.nytimes.com/terms",
-                "notes": "Metadata only (headline, abstract, lead paragraph). Its pages are never fetched (NO_FETCH)."},
-    "feeds": {"docs": "each site's feed", "terms": "each site's terms; Google's terms for news.google.com feeds",
-              "notes": "Recent items only. Google News items are discovery only."},
+                "notes": "Metadata only (headline, abstract, lead paragraph). Its pages and feeds are blocked (SITE_RULES)."},
+    "news": {"docs": "each outlet's robots.txt, sitemaps and feeds", "terms": "each outlet's terms",
+             "notes": "Needs --country or --site, and a site:<domain> row approved for each outlet. robots.txt is not permission."},
+    "blogs": {"docs": "Medium and WordPress.com tag feeds", "terms": "https://policy.medium.com/medium-terms-of-service-9db0094a1e0f and https://wordpress.com/tos/",
+              "notes": "Medium and WordPress.com tag feeds. Medium is headlines only: titles and short summaries."},
+    "feeds": {"docs": "each site's feed", "terms": "each site's terms",
+              "notes": "Recent items only. Each feed's site needs a site:<domain> row approved."},
     "sitemaps": {"docs": "https://www.sitemaps.org/protocol.html", "terms": "each site's terms and robots.txt",
                  "notes": "Discovery of URLs and headlines. robots.txt is checked for every sitemap. robots.txt is not permission."},
 }
+REGISTRY_COLUMNS = ["source", "decision", "approval_ref", "reviewer", "date_checked", "terms_url", "robots_url", "api_docs_url",
+                    "allowed_fields", "rate_limits", "retention_rule", "publication_rule", "notes"]
+APPROVE_WORDS = {"approve", "approved", "yes", "allow", "allowed"}
+
+
+def load_registry(data) -> dict | None:
+    """sources.csv as {source: row}, or None when the run folder has none."""
+    path = Path(data) / "sources.csv"
+    if not path.exists():
+        return None
+    rows = pd.read_csv(path, dtype=str, keep_default_na=False).to_dict("records")
+    return {str(r.get("source", "")).strip().lower(): r for r in rows if str(r.get("source", "")).strip()}
+
+
+def approval(reg: dict | None, key: str) -> tuple[bool, str]:
+    """Whether sources.csv approves this source ('gdelt', 'site:ghanaweb.com', 'fulltext:citinewsroom.com'), and
+    why not. An approval needs decision=approve, date_checked and reviewer. Restricted sources also need
+    approval_ref. A site that SITE_RULES blocks can't be approved, and a headlines-only site can't be
+    approved for full text."""
+    key = key.strip().lower()
+    kind, _, dom = key.partition(":")
+    if dom:
+        rule = site_rule(dom)
+        if rule and rule[1] == "block":
+            return False, f"{rule[0]} is blocked: {rule[2]}"
+        if rule and rule[1] == "headlines" and kind == "fulltext":
+            return False, f"{rule[0]} is headlines only: {rule[2]}"
+    if reg is None:
+        return False, "the run folder has no sources.csv. Run init first, then approve each source you will use"
+    row = reg.get(key)
+    if row is None and dom:          # feeds.npr.org is covered by a row for npr.org
+        labels = dom.split(".")
+        row = next((reg[f"{kind}:{'.'.join(labels[i:])}"] for i in range(1, len(labels) - 1)
+                    if f"{kind}:{'.'.join(labels[i:])}" in reg), None)
+    if row is None:
+        return False, f"sources.csv has no row for {key}. Run init with it, read its terms, then approve it"
+    decision = str(row.get("decision", "")).strip().lower()
+    if decision not in APPROVE_WORDS:
+        return False, f"sources.csv does not approve {key} (decision: {decision or 'blank'})"
+    missing = [c for c in ("date_checked", "reviewer") if not str(row.get(c, "")).strip()]
+    if missing:
+        return False, f"the approval of {key} needs {' and '.join(missing)} filled in"
+    if key in RESTRICTED and not str(row.get("approval_ref", "")).strip():
+        return False, f"{key} is restricted and needs approval_ref. {RESTRICTED[key]}"
+    return True, ""
+
+
+def _registry_row(source: str) -> dict:
+    kind, _, dom = source.partition(":")
+    info = SOURCE_REGISTRY.get(source, {"docs": "", "terms": "", "notes": ""})
+    row = {c: "" for c in REGISTRY_COLUMNS}
+    row.update(source=source, terms_url=info["terms"], api_docs_url=info["docs"], notes=info["notes"])
+    if dom:
+        rule = site_rule(dom)
+        row.update(robots_url=f"https://{dom}/robots.txt", terms_url=f"https://{dom}/ (find the terms page)")
+        if kind == "site":
+            row["notes"] = f"{outlet_name(dom)} ({outlet_country(dom) or 'country not listed'}). Headlines, summaries and links from its sitemaps and feeds."
+        else:
+            row["notes"] = "Article text through fetch-text. Approve only when the site's terms allow automated reading and text mining."
+        if rule and (rule[1] == "block" or (rule[1] == "headlines" and kind == "fulltext")):
+            row.update(decision="blocked", date_checked=rule[3], notes=f"{rule[2]} (SITE_RULES, {rule[3]}). It can't be approved.")
+        elif rule and rule[1] == "headlines":
+            row["notes"] += f" Headlines only: {rule[2]}."
+    if source in RESTRICTED:
+        row["notes"] = row["notes"] or RESTRICTED[source]
+    return row
 
 
 def cmd_init(a):
-    """Writes protocol.md and sources.csv for a new study. Fill them in before collecting."""
+    """Writes protocol.md and sources.csv for a new study. A rerun keeps every decision already made in
+    sources.csv and adds rows for new sources. --approve writes the ready-made approvals (PRESET_APPROVALS).
+    Every other source is approved by editing its row after reading its terms."""
     data = Path(a.data)
     data.mkdir(parents=True, exist_ok=True)
     q = Query(a.type, a.value, a.alias or [], a.exclude or [], a.counter or [])
@@ -4516,18 +4718,37 @@ def cmd_init(a):
             value=q.label() if a.type == "hashtag" else a.value, type=a.type, date=f"{datetime.now(timezone.utc):%Y-%m-%d}", since=a.since or "", until=a.until or "",
             platforms=", ".join(plats) + (f" (news countries: {', '.join(a.country)})" if getattr(a, "country", None) else ""), variants=variants or "| (an account) | account | main |"), encoding="utf-8")
         print(f"wrote {proto}")
-    if reg.exists() and not a.force:
-        print(f"{reg} exists. Pass --force to replace it.")
-    else:
-        rows = []
-        for p in plats + [f"site:{x}" for x in (a.site or [])]:
-            info = SOURCE_REGISTRY.get(p, {"docs": "", "terms": "", "notes": ""})
-            robots = f"https://{p.split(':', 1)[1]}/robots.txt" if p.startswith("site:") else ""
-            rows.append({"source": p, "terms_url": info["terms"], "robots_url": robots, "api_docs_url": info["docs"],
-                         "date_checked": "", "allowed_fields": "", "rate_limits": "", "retention_rule": "",
-                         "publication_rule": "", "decision": "", "reviewer": "", "notes": info["notes"]})
-        pd.DataFrame(rows).to_csv(reg, index=False)
-        print(f"wrote {reg}. Fill in date_checked, decision and the rules for each source before collecting.")
+    approve = [x.strip().lower() for x in (a.approve or "").split(",") if x.strip()]
+    unknown = [x for x in approve if x not in PRESET_APPROVALS]
+    if unknown:
+        raise SystemExit(f"--approve takes only the ready-made approvals: {', '.join(PRESET_APPROVALS)}. Approve "
+                         f"{', '.join(unknown)} by editing its row in sources.csv after reading its terms.")
+    if approve and not (a.reviewer or "").strip():
+        raise SystemExit("--approve needs --reviewer NAME: the person who read the terms and takes responsibility for the approval.")
+    sites = list(a.site or [])
+    if "news" in plats or getattr(a, "country", None):
+        sites += [d for d, _, _ in news_candidates(getattr(a, "country", None), None)]
+    wanted = plats + [f"site:{x.strip().lower().removeprefix('www.')}" for x in sites if x.strip()]
+    wanted += [f"fulltext:{x.strip().lower().removeprefix('www.')}" for x in (a.fulltext or []) if x.strip()]
+    old = {} if a.force else (load_registry(data) or {})
+    rows = {k: {c: str(r.get(c, "")) for c in REGISTRY_COLUMNS} for k, r in old.items()}
+    added = 0
+    for src in dict.fromkeys(wanted):
+        if src.lower() not in rows:
+            rows[src.lower()] = _registry_row(src)
+            added += 1
+    today = f"{datetime.now(timezone.utc):%Y-%m-%d}"
+    for name in approve:
+        row = rows.setdefault(name, _registry_row(name))
+        row.update(decision="approve", reviewer=a.reviewer.strip(), date_checked=today,
+                   notes=(PRESET_APPROVALS[name] + " " + row.get("notes", "")).strip())
+    pd.DataFrame(list(rows.values()), columns=REGISTRY_COLUMNS).to_csv(reg, index=False)
+    print(f"{'wrote' if not old else 'updated'} {reg}: {len(rows)} sources, {added} new"
+          + (f", approved {', '.join(approve)}" if approve else "") + ".")
+    waiting = [k for k, r in rows.items() if r.get("decision", "").strip().lower() not in APPROVE_WORDS | {"blocked"}]
+    if waiting:
+        print("Not approved yet: " + ", ".join(waiting[:12]) + (" and more" if len(waiting) > 12 else "") + ". Read each source's terms, "
+              "then set decision=approve, date_checked and reviewer in sources.csv. collect skips every source that isn't approved.")
 
 
 PROTOCOL_TEMPLATE = """# Study protocol: {value}
@@ -4548,12 +4769,13 @@ Version 1, {date}. Commit this file before collecting. When a rule changes, add 
 - Unit of analysis: post, comment, article or headline
 - Replies and comments: included / excluded
 - Reposts: set aside from text analysis, counted in the descriptives
-- Linked articles: headline only, or full text through fetch-text for allowed domains
+- Linked articles: headline only, or full text through fetch-text for domains approved in sources.csv (fulltext:<domain>)
 
 ## Sources
 - Included: {platforms}
 - Excluded, and why: X, LinkedIn, Facebook and TikTok (no free official route to public posts)
 - The source registry (sources.csv) records terms, robots.txt, limits and the decision for each source.
+  collect reads only the sources and sites approved there, and refuses sites that SITE_RULES blocks.
 
 ## Query dictionary
 Review this table before collecting. Exact hashtags, textual phrases and counter-tags are matched and
@@ -4580,8 +4802,8 @@ reported separately (match_type).
 - Sentiment and stance: 200 or more items, two coders, kappa and alpha, then score against the model
 
 ## Retention, deletion and quoting
-- Raw data stays in the run folder and is not published
-- YouTube data is purged after the period its developer policies set
+- Raw data stays in the run folder and is not published. Raw API responses are kept only with --keep-raw
+- YouTube items are deleted automatically 30 days after collection
 - Ordinary users are not named or quoted word for word. Public figures, organisations and outlets may be.
 - Deletion requests: purge --author HANDLE, then rerun analyze and report
 
@@ -4601,8 +4823,13 @@ def cmd_check(a):
         print(f"{name:11s} {'yes' if not missing else 'no ':5s}  {', '.join(missing) or '-'}")
     for name, why in CLOSED.items():
         print(f"{name:11s} no     {why}")
-    print("feeds needs --feed URL, --outlet NAME, --site DOMAIN or --google-news. sitemaps needs --site DOMAIN or --sitemap URL.")
-    print(f"news reads {len(WORLD_NEWS)} English-language outlets in {len({r[2] for r in WORLD_NEWS})} countries and regions, plus any --site.")
+    print("feeds needs --feed URL or --outlet NAME. sitemaps needs --site DOMAIN or --sitemap URL.")
+    print(f"news knows {len(WORLD_NEWS)} English-language outlets in {len({r[2] for r in WORLD_NEWS})} countries and regions. "
+          "It reads only the countries (--country) or sites (--site) you name.")
+    print("Every source also needs an approved row in the run folder's sources.csv (see init). Restricted sources "
+          f"({', '.join(RESTRICTED)}) need approval_ref too.")
+    print(f"Blocked sites: {', '.join(k for k, v in SITE_RULES.items() if v[0] == 'block')}. "
+          f"Headlines only: {', '.join(k for k, v in SITE_RULES.items() if v[0] == 'headlines')}.")
     for name, cls in COLLECTORS.items():
         missing = [k for k in cls.needs if not os.environ.get(k)]
         if missing and name in ACCESS_HELP:
@@ -4646,24 +4873,114 @@ class LimitReached(Exception):
     """The --max-posts budget ran out before a source's turn."""
 
 
+class Skip(Exception):
+    """A source collect must not run: not approved, closed or unknown."""
+
+    def __init__(self, status: str, why: str):
+        super().__init__(why)
+        self.status, self.why = status, why
+
+
+def _hosts_approved(reg, hosts) -> tuple[list[str], dict]:
+    """The hosts whose site:<domain> row is approved, and {host: why} for the others."""
+    ok, refused = [], {}
+    for h in dict.fromkeys(hosts):
+        good, why = approval(reg, f"site:{h}")
+        if good:
+            ok.append(h)
+        else:
+            refused[h] = why
+    return ok, refused
+
+
+def plan_source(name: str, a, reg) -> dict:
+    """What collect may do with one source: whether it is approved, why not, the hosts it would contact
+    once approved, and the sites or feeds left after the approvals. collect --dry-run prints this and stops."""
+    p = {"name": name, "ok": False, "why": "", "status": "not approved", "hosts": [], "refused": {}, "sites": [], "feeds": [], "sitemaps": []}
+    if name in CLOSED:
+        p.update(status="not available", why=CLOSED[name])
+        return p
+    if name not in COLLECTORS:
+        p.update(status="not available", why=f"unknown source '{name}'. Known: {', '.join(COLLECTORS)}")
+        return p
+    try:
+        if name == "news":
+            if not (a.country or a.site):
+                raise NotImplementedError("news: name the countries (--country) or the sites (--site) to read. "
+                                          "The skill no longer reads every outlet by default")
+            cands = news_candidates(a.country, a.site)
+            good, p["refused"] = _hosts_approved(reg, [d for d, _, _ in cands])
+            p["sites"] = [r for r in cands if r[0] in good]
+            p["hosts"] = good
+        elif name == "sitemaps":
+            urls = [u.strip() for u in (a.sitemap or []) if u.strip()]
+            sites = [x.strip().lower().removeprefix("www.") for x in (a.site or []) if x.strip()]
+            good, p["refused"] = _hosts_approved(reg, sites + [domain_of(u) for u in urls])
+            p["sites"] = [s for s in sites if s in good]
+            p["sitemaps"] = [u for u in urls if domain_of(u) in good]
+            p["hosts"] = good
+        elif name == "feeds":
+            feeds = Feeds.resolve(a.feed, a.outlet)
+            good, p["refused"] = _hosts_approved(reg, [domain_of(u) for _, u in feeds])
+            p["feeds"] = [(lab, u) for lab, u in feeds if domain_of(u) in good]
+            p["hosts"] = good
+        elif name == "mastodon":
+            p["hosts"] = Mastodon(a.mastodon_server).servers
+        else:
+            p["hosts"] = list(API_HOSTS.get(name, []))
+    except NotImplementedError as e:
+        p.update(status="not available", why=str(e))
+        return p
+    ok, why = approval(reg, name)
+    if not ok:
+        p["why"] = why
+        return p
+    if name in ("news", "sitemaps", "feeds") and not p["hosts"]:
+        p["why"] = (f"no site for {name} is approved in sources.csv. Approve each site:<domain> row after reading the "
+                    "site's terms" + (f" ({'; '.join(f'{h}: {w}' for h, w in list(p['refused'].items())[:3])})" if p["refused"] else ""))
+        return p
+    p.update(ok=True, status="approved")
+    return p
+
+
 def cmd_collect(a):
     q, data = query_of(a), Path(a.data)
     data.mkdir(parents=True, exist_ok=True)
+    reg = load_registry(data)
+    if reg is None and not a.dry_run:
+        raise SystemExit(f"No sources.csv in {data}. Run init first, read each source's terms, and approve the sources "
+                         "you will use. collect reads only approved sources.")
     if not (data / "protocol.md").exists():
         log.warning("No protocol.md in %s. Run init first so the study's rules are written down before collecting.", data)
     since, until = iso(a.since), iso(a.until)
     started_run = datetime.now(timezone.utc).isoformat()
     names = [p.strip() for p in (a.platforms or DEFAULT_PLATFORMS).split(",") if p.strip()]
-    if a.platforms is None and (a.feed or a.outlet or a.google_news):
+    if a.platforms is None and (a.feed or a.outlet):
         names.append("feeds")
     if a.platforms is None and a.sitemap:
         names.append("sitemaps")
+    plans = {n: plan_source(n, a, reg) for n in names}
+    if a.dry_run:
+        print("Dry run: nothing was requested.\n")
+        for n, p in plans.items():
+            missing = [k for k in COLLECTORS[n].needs if not os.environ.get(k)] if n in COLLECTORS else []
+            state = p["status"] if not (p["ok"] and missing) else "no key"
+            print(f"{n:10s} {state:14s} {', '.join(p['hosts']) or '-'}")
+            if p["why"]:
+                print(f"{'':10s} why: {p['why']}")
+            if missing and p["ok"]:
+                print(f"{'':10s} needs {', '.join(missing)}")
+            for h, why in list(p["refused"].items())[:20]:
+                print(f"{'':10s} skips {h}: {why}")
+        return
+    HTTP.keep_raw = bool(a.keep_raw)
+    expire_youtube(data)
     # --max-posts: one budget for all sources, shared evenly among the ones that can run
     budget = a.max_posts if getattr(a, "max_posts", None) and a.max_posts > 0 else None
-    runnable = [n for n in names if n in COLLECTORS and n not in CLOSED and not [k for k in COLLECTORS[n].needs if not os.environ.get(k)]]
+    runnable = [n for n in names if plans[n]["ok"] and not [k for k in COLLECTORS[n].needs if not os.environ.get(k)]]
     left, kept_total = len(runnable), 0
     for name in names:
-        started, path, c = datetime.now(timezone.utc).isoformat(), None, None
+        started, path, c, plan = datetime.now(timezone.utc).isoformat(), None, None, plans[name]
         HTTP.bind(data, name)
         before = HTTP.n
         share = share_of(budget - kept_total, left) if budget is not None and name in runnable else None
@@ -4674,23 +4991,23 @@ def cmd_collect(a):
             per = a.limit or DEFAULT_PER_SEARCH
         collected = None
         try:
+            if not plan["ok"]:
+                raise Skip(plan["status"], plan["why"])
             if share == 0:
                 raise LimitReached(f"--max-posts {budget} was reached before this source ran")
-            if name in CLOSED:
-                raise NotImplementedError(f"{name}: {CLOSED[name]}")
-            if name not in COLLECTORS:
-                raise NotImplementedError(f"unknown source '{name}'. Known: {', '.join(COLLECTORS)}")
             missing = [k for k in COLLECTORS[name].needs if not os.environ.get(k)]
             if missing:
                 raise KeyError(", ".join(missing))
             if name == "news":
-                c = News(None if a.type == "user" else q, a.country, a.site, a.sitemaps_per_site, a.workers)
+                c = News(None if a.type == "user" else q, registry=plan["sites"], sitemaps_per_site=a.sitemaps_per_site, workers=a.workers)
+                c.site_report.update({h: {"outlet": outlet_name(h), "country": outlet_country(h), "sitemap_items": 0, "feed_items": 0,
+                                          "matched": 0, "status": "not approved", "why": w} for h, w in plan["refused"].items()})
             elif name == "blogs":
                 c = Blogs()
             elif name == "feeds":
-                c = Feeds(a.feed, a.outlet, a.site, a.google_news)
+                c = Feeds(feeds=plan["feeds"])
             elif name == "sitemaps":
-                c = Sitemaps(a.site, a.sitemap, None if a.type == "user" else q, a.max_sitemaps)
+                c = Sitemaps(plan["sites"], plan["sitemaps"], None if a.type == "user" else q, a.max_sitemaps)
             elif name == "nytimes":
                 c = NYTimes(a.nyt_mode, q)
             elif name == "mastodon":
@@ -4716,6 +5033,8 @@ def cmd_collect(a):
             path, status, n, err = save_posts(posts, data, name), "ok", len(posts), ""
             if isinstance(c, News) and c.site_report and all(v["status"] != "ok" for v in c.site_report.values()):
                 status, err = "error", "no news site could be read. Check the network connection, then see access_report.md"
+        except Skip as e:
+            status, n, err = e.status, 0, e.why
         except LimitReached as e:
             status, n, err = "limit reached", 0, str(e)
         except NotImplementedError as e:
@@ -4727,7 +5046,9 @@ def cmd_collect(a):
         entry = {"platform": name, "query_type": a.type, "query": a.value, "aliases": a.alias or [], "counter": a.counter or [],
                  "search_strings": q.search_strings() or [a.value], "since": since, "until": until, "status": status,
                  "rows": n, "requests": HTTP.n - before, "file": str(path or ""), "error": err, "started": started,
-                 "finished": datetime.now(timezone.utc).isoformat()}
+                 "finished": datetime.now(timezone.utc).isoformat(), "hosts": plan["hosts"]}
+        if plan["refused"]:
+            entry["refused_sites"] = plan["refused"]
         if isinstance(c, News):
             entry["sites"] = c.site_report
         if share is not None:
@@ -4749,7 +5070,7 @@ def cmd_collect(a):
             h = ACCESS_HELP.get(name)
             how = f" To add it, set {', '.join(h['vars'])} ({h['url']})." if h and r["status"] == "no key" else ""
             print(f"  {name}: {r['status']}. {r['error'][:160].rstrip('.')}.{how}")
-    print(f"\nWrote {data / 'access_report.md'}: what could not be read, why, and how to add keys.")
+    print(f"\nWrote {data / 'access_report.md'}: what could not be read, why, and how to add keys or approvals.")
 
 
 def cmd_fetch_text(a):
@@ -4759,10 +5080,22 @@ def cmd_fetch_text(a):
         df = df[df["created_at"] >= pd.Timestamp(a.since, tz="UTC")]
     if a.until:
         df = df[df["created_at"] < pd.Timestamp(a.until, tz="UTC")]
+    reg = load_registry(data)
+    approved = [k.split(":", 1)[1] for k in (reg or {}) if k.startswith("fulltext:") and approval(reg, k)[0]]
+    domains = approved
+    if a.domains:
+        domains = [d for d in a.domains if _domain_in(d.lower().removeprefix("www."), approved)]
+        for d in a.domains:
+            if d not in domains:
+                print(f"{d}: skipped. {approval(reg, 'fulltext:' + d.lower().removeprefix('www.'))[1]}.")
+    if not domains:
+        raise SystemExit("fetch-text reads article pages only from domains approved in sources.csv. For each one, read the "
+                         "site's terms, run init --fulltext DOMAIN to add its row, then set decision=approve, date_checked "
+                         "and reviewer. Blocked and headlines-only sites (SITE_RULES) can't be approved.")
     HTTP.bind(data, "fetch-text")
+    HTTP.keep_raw = bool(a.keep_raw)
     df = df.assign(created_at=df["created_at"].map(lambda t: t.isoformat() if pd.notna(t) else ""))
-    rows, report = fetch_fulltext(df, None if a.all_domains or not a.domains else a.domains, data / "cache" / "articles",
-                                  a.min_interval, a.max_per_domain, a.workers)
+    rows, report = fetch_fulltext(df, domains, data / "cache" / "articles", a.min_interval, a.max_per_domain, a.workers)
     HTTP.bind(None, "")
     if rows:
         out = pd.DataFrame(rows).reindex(columns=COLUMNS)
@@ -4772,7 +5105,7 @@ def cmd_fetch_text(a):
     (data / "fetch_report.json").write_text(json.dumps(report, indent=2))
     with (data / "manifest.jsonl").open("a") as fh:
         fh.write(json.dumps({"platform": "fetch-text", "status": "ok", "rows": sum(v["fetched"] for v in report.values()),
-                             "domains": "all" if a.all_domains or not a.domains else a.domains, "search_strings": [], "error": "",
+                             "domains": domains, "search_strings": [], "error": "",
                              "started": datetime.now(timezone.utc).isoformat()}) + "\n")
     for d, v in sorted(report.items(), key=lambda kv: -kv[1]["fetched"]):
         print(f"{d:30s} fetched {v['fetched']:5d}  skipped {v['skipped']}  {v.get('why', '')}")
@@ -5062,21 +5395,21 @@ def cmd_score(a):
         print(json.dumps(score(Path(a.data) / "validation", df, t), indent=2))
 
 
-def cmd_purge(a):
-    """Deletes stored items: one platform's items older than N days (YouTube's storage rule), or every
-    item by one author (a deletion request). Rewrites the raw files, removes matching raw responses and
-    cached text, and logs the purge in the manifest. Rerun analyze and report afterwards."""
-    if not (a.platform or a.author):
-        raise SystemExit("Pass --platform with --older-than-days, or --author.")
-    data, now, removed = Path(a.data), datetime.now(timezone.utc), 0
+def purge_rows(data, platform: str | None = None, older_than_days: int = 30, author: str | None = None, record: bool = True) -> int:
+    """Deletes stored items: one platform's items collected N or more days ago, or every item by one author.
+    Rewrites the raw files, removes the platform's old raw responses, logs the purge in the manifest and
+    returns how many rows went."""
+    data, now, removed = Path(data), datetime.now(timezone.utc), 0
     for f in sorted((data / "raw").glob("*.parquet")):
         d = pd.read_parquet(f)
+        if "platform" not in d or "collected_at" not in d:
+            continue
         coll = pd.to_datetime(d["collected_at"], utc=True, errors="coerce", format="ISO8601")
         drop = pd.Series(False, index=d.index)
-        if a.platform:
-            drop |= (d["platform"] == a.platform) & ((now - coll).dt.days >= a.older_than_days)
-        if a.author:
-            who = a.author.lstrip("@").lower()
+        if platform:
+            drop |= (d["platform"] == platform) & ((now - coll).dt.days >= older_than_days)
+        if author:
+            who = author.lstrip("@").lower()
             cols = [c for c in ("author_handle", "author_id") if c in d]
             drop |= d[cols].apply(lambda c: c.fillna("").str.lstrip("@").str.lower() == who).any(axis=1)
         if drop.any():
@@ -5087,17 +5420,43 @@ def cmd_purge(a):
             else:
                 f.unlink()
     raw_resp = data / "raw_responses"
-    if a.platform and (raw_resp / a.platform).exists():
-        for f in (raw_resp / a.platform).glob("*.gz"):
-            if (now - datetime.fromtimestamp(f.stat().st_mtime, timezone.utc)).days >= a.older_than_days:
+    if platform and (raw_resp / platform).exists():
+        for f in (raw_resp / platform).glob("*.gz"):
+            if (now - datetime.fromtimestamp(f.stat().st_mtime, timezone.utc)).days >= older_than_days:
                 f.unlink()
-    if a.author and raw_resp.exists():
+    if author and raw_resp.exists():
         log.warning("Raw API responses may still hold this author's posts inside larger pages. Delete raw_responses/ "
                     "if the request covers them; the request log keeps only checksums.")
-    with (data / "manifest.jsonl").open("a") as fh:
-        fh.write(json.dumps({"platform": "purge", "status": "ok", "rows": removed, "search_strings": [], "error": "",
-                             "detail": f"platform={a.platform or ''} older_than_days={a.older_than_days} author={'given' if a.author else ''}",
-                             "started": now.isoformat()}) + "\n")
+    if removed or record:
+        with (data / "manifest.jsonl").open("a") as fh:
+            fh.write(json.dumps({"platform": "purge", "status": "ok", "rows": removed, "search_strings": [], "error": "",
+                                 "detail": f"platform={platform or ''} older_than_days={older_than_days} author={'given' if author else ''}",
+                                 "started": now.isoformat()}) + "\n")
+    return removed
+
+
+YOUTUBE_DAYS = 30
+
+
+def expire_youtube(data) -> int:
+    """Deletes YouTube items collected 30 or more days ago (the YouTube API storage rule). collect and
+    every command that loads the posts run it first, so expired items never reach an analysis."""
+    raw = Path(data) / "raw"
+    if not raw.exists():
+        return 0
+    n = purge_rows(data, "youtube", YOUTUBE_DAYS, record=False)
+    if n:
+        log.warning("Deleted %d YouTube items collected %d or more days ago (YouTube's storage rule). Rerun analyze and report.",
+                    n, YOUTUBE_DAYS)
+    return n
+
+
+def cmd_purge(a):
+    """Deletes stored items: one platform's items older than N days, or every item by one author (a
+    deletion request). Rerun analyze and report afterwards."""
+    if not (a.platform or a.author):
+        raise SystemExit("Pass --platform with --older-than-days, or --author.")
+    removed = purge_rows(a.data, a.platform, a.older_than_days, a.author)
     print(json.dumps({"removed": removed, "next": "rerun analyze and report so the outputs no longer hold the removed items"}, indent=2))
 
 
@@ -5148,8 +5507,92 @@ class FakeWeb:
         return 404, {}, b"not found"
 
 
+def _approve_for_test(folder: Path, sources: list[str], ref: str = ""):
+    """A sources.csv that approves these sources, for the self-test."""
+    folder.mkdir(parents=True, exist_ok=True)
+    rows = [{**{c: "" for c in REGISTRY_COLUMNS}, "source": s, "decision": "approve", "reviewer": "selftest",
+             "date_checked": "2026-12-03", "approval_ref": ref} for s in sources]
+    pd.DataFrame(rows, columns=REGISTRY_COLUMNS).to_csv(folder / "sources.csv", index=False)
+
+
+def _selftest_policy(tmp: Path):
+    """Site rules, robots.txt (RFC 9309, fail closed), redirects, raw capture and approvals."""
+    global HTTP
+    ROBOTS.clear()
+    assert site_rule("https://api.nytimes.com/svc/x")[1] == "api" and site_rule("https://www.nytimes.com/a.html")[1] == "block"
+    assert policy_refusal("https://feeds.bbci.co.uk/news/rss.xml") and not policy_refusal("https://api.nytimes.com/svc/x")
+    assert not policy_refusal("https://medium.com/feed/tag/x", "blogs") and policy_refusal("https://medium.com/@a/story", "fetch-text")
+    saved = HTTP
+    robots_r = "User-agent: *\nDisallow: /*?source=\nDisallow: /private\nAllow: /private/open\n"
+    web = FakeWeb({"https://r.example/robots.txt": (200, {}, robots_r),
+                   "https://r.example/feed": (200, {"content-type": "application/rss+xml"}, "<rss/>"),
+                   "https://r.example/old": (301, {"Location": "/feed"}, ""),
+                   "https://r.example/to-google": (302, {"Location": "https://news.google.com/rss/articles/x"}, ""),
+                   "https://r.example/to-private": (302, {"Location": "https://s.example/private/x"}, ""),
+                   "https://s.example/robots.txt": (200, {}, "User-agent: titus-scraper\nDisallow: /private\n"),
+                   "https://down.example/robots.txt": (503, {}, "busy"), "https://gone.example/robots.txt": (404, {}, ""),
+                   "https://shut.example/robots.txt": (403, {}, ""), "https://gone.example/page": (200, {}, "ok")})
+    HTTP = Http(transport=web, min_interval=0)
+    HTTP.bind(tmp, "feeds")
+    assert HTTP.get_text("https://r.example/old") == "<rss/>"
+    lines = [json.loads(l) for l in (tmp / "requests.jsonl").read_text().splitlines()]
+    assert any(l.get("redirect_to") == "https://r.example/feed" for l in lines) and any(l.get("redirect_hop") == 1 for l in lines)
+    assert not any(l.get("raw_file") for l in lines) and all(l.get("sha256") for l in lines if l["status"] != "refused"), "raw off by default"
+    for url, kind in (("https://r.example/to-google", "policy"), ("https://r.example/to-private", "robots"),
+                      ("https://r.example/a?source=rss", "robots"), ("https://r.example/private/x", "robots"),
+                      ("https://down.example/page", "robots"), ("https://shut.example/page", "robots"),
+                      ("https://www.reuters.com/world/", "policy")):
+        try:
+            HTTP.get_text(url, tries=1)
+            raise AssertionError(f"{url} should have been refused")
+        except Blocked as e:
+            assert e.kind == kind, (url, e.kind)
+    assert ROBOTS.check("https://r.example/private/open/x")[0] and HTTP.get_text("https://gone.example/page") == "ok"
+    assert not any("news.google.com" in u or "reuters.com" in u or "s.example/private" in u for u in web.calls), web.calls
+    assert any(l.get("status") == "refused" for l in (json.loads(x) for x in (tmp / "requests.jsonl").read_text().splitlines()))
+    # credentials never follow a redirect to another host
+    seen = []
+    HTTP.transport = lambda m, u, h, b: (seen.append((u, dict(h))) or ((302, {"Location": "https://other.example/x"}, b"")
+                                         if "first" in u else (200, {}, b"{}")))
+    HTTP.bind(tmp, "unit")
+    HTTP.get_json("https://api.first.example/x", headers={"Authorization": "Bearer SECRET"})
+    assert "Authorization" in seen[0][1] and "Authorization" not in seen[1][1]
+    # raw capture only when asked
+    HTTP.transport = FakeWeb({"https://api.example/": (200, {"content-type": "application/json"}, {"items": [1]})})
+    HTTP.keep_raw = True
+    HTTP.get_json("https://api.example/y")
+    assert list((tmp / "raw_responses" / "unit").glob("*.gz"))
+    HTTP = saved
+    ROBOTS.clear()
+    # approvals
+    _approve_for_test(tmp / "reg", ["gdelt", "reddit", "youtube", "site:bbc.com", "fulltext:ghanaweb.com", "site:citinewsroom.com"])
+    reg = load_registry(tmp / "reg")
+    assert approval(reg, "gdelt")[0] and not approval(reg, "bluesky")[0] and "approval_ref" in approval(reg, "reddit")[1]
+    assert not approval(reg, "site:bbc.com")[0] and "headlines only" in approval(reg, "fulltext:ghanaweb.com")[1]
+    assert approval(reg, "site:citinewsroom.com")[0] and "init" in approval(None, "gdelt")[1]
+    assert approval(reg, "site:feeds.citinewsroom.com")[0] and not approval(reg, "site:newsroom.com")[0]
+    _approve_for_test(tmp / "reg2", ["reddit"], ref="R4R-123")
+    assert approval(load_registry(tmp / "reg2"), "reddit")[0]
+    assert news_candidates(None, None) == [] and news_candidates(None, ["example.org"])[0][0] == "example.org"
+    assert "3news.com" in [d for d, _, _ in news_candidates(["Ghana"], None)]
+    # Medium is headlines only: its feed keeps the title and a short summary, never the story
+    story = " ".join(f"word{i}" for i in range(400))
+    md = (f'<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><item><title>A story</title>'
+          f'<link>https://medium.com/@a/a-story-1</link><pubDate>Wed, 04 Mar 2026 09:00:00 GMT</pubDate>'
+          f'<description>{" ".join(["intro"] * 80)}</description><content:encoded>{story}</content:encoded></item></channel></rss>').encode()
+    item = parse_feed(md, "https://medium.com/feed/tag/x", "medium")[0]
+    assert "word399" not in item.text and len(item.text.split()) <= SUMMARY_WORDS + 2, len(item.text.split())
+    # YouTube items are deleted 30 days after collection, before any command reads the posts
+    old = (datetime.now(timezone.utc) - timedelta(days=31)).isoformat()
+    save_posts([Post("youtube", "yt1", "old video", "2026-01-01T00:00:00+00:00", collected_at=old),
+                Post("youtube", "yt2", "new video", "2026-01-02T00:00:00+00:00"),
+                Post("mastodon", "m1", "old post", "2026-01-01T00:00:00+00:00", collected_at=old)], tmp / "yt", "mix")
+    assert sorted(load_posts(tmp / "yt")["post_id"]) == ["m1", "yt2"]
+
+
 def _selftest_units(tmp: Path):
     global HTTP
+    _selftest_policy(tmp / "policy")
     q = Query("hashtag", "BlackLivesMatter", ["#BLM"], ["bureau of land management"], ["#AllLivesMatter"])
     assert q.hashtags() == ["blacklivesmatter", "blm"] and q.phrases() == ["black lives matter"]
     assert q.matches("Marching today #BlackLivesMatter") == "#blacklivesmatter"
@@ -5179,6 +5622,23 @@ def _selftest_units(tmp: Path):
     try:
         args = ["collect", "--type", "hashtag", "--value", "BlackLivesMatter", "--platforms", "few,many",
                 "--since", "2026-01-01", "--until", "2026-02-01"]
+        for name in ("maxposts", "default", "override", "explicit"):
+            _approve_for_test(tmp / name, ["few", "many"])
+        _approve_for_test(tmp / "half", ["few"])
+        main(args + ["--data", str(tmp / "half")])
+        st = {json.loads(l)["platform"]: json.loads(l)["status"] for l in (tmp / "half" / "manifest.jsonl").read_text().splitlines()}
+        assert st == {"few": "ok", "many": "not approved"} and "Not approved in sources.csv" in (tmp / "half" / "access_report.md").read_text(), st
+        try:
+            main(args + ["--data", str(tmp / "noregistry")])
+            raise AssertionError("collect ran without sources.csv")
+        except SystemExit as e:
+            assert "sources.csv" in str(e)
+        main(args + ["--platforms", "few,news,reddit", "--dry-run", "--data", str(tmp / "half")])
+        _approve_for_test(tmp / "nonews", ["news"])
+        main(["collect", "--type", "hashtag", "--value", "x", "--platforms", "news", "--since", "2026-01-01", "--until", "2026-02-01",
+              "--data", str(tmp / "nonews")])
+        nn = json.loads((tmp / "nonews" / "manifest.jsonl").read_text().splitlines()[-1])
+        assert nn["status"] == "not available" and "--country" in nn["error"], nn
         main(args + ["--max-posts", "10", "--data", str(tmp / "maxposts")])
         got = load_posts(tmp / "maxposts")
         assert len(got) == 10 and int((got["platform"] == "few").sum()) == 3, got["platform"].value_counts().to_dict()
@@ -5216,9 +5676,10 @@ def _selftest_units(tmp: Path):
                           "Completely different words about a bakery opening on Main Street this week"])
     assert nd == [-1, 0, -1], nd
 
-    # polite client: retry on 429, request log without secrets, raw response kept
+    # polite client: retry on 429, request log without secrets, raw response kept when asked
     web = FakeWeb({"https://api.example/": [(429, {"Retry-After": "0"}, "slow down"), (200, {"content-type": "application/json"}, {"items": [1, 2]})]})
     saved, HTTP = HTTP, Http(transport=web, min_interval=0)
+    HTTP.keep_raw = True
     HTTP.bind(tmp, "unit")
     assert get_json("https://api.example/x", {"api-key": "SECRET", "q": "a"}) == {"items": [1, 2]}
     log_lines = [json.loads(l) for l in (tmp / "requests.jsonl").read_text().splitlines()]
@@ -5294,12 +5755,14 @@ def _selftest_units(tmp: Path):
     old_contact = os.environ.get(CONTACT_ENV)
     os.environ[CONTACT_ENV] = "selftest@example.org"
     HTTP.host_interval = {}
+    (tmp / "cache").mkdir(parents=True, exist_ok=True)       # text cached earlier is reused only when robots.txt still allows the page
+    (tmp / "cache" / f"{stable_id('https://ok.example/members/x')}.txt").write_text("cached " * 100, encoding="utf-8")
     upd, report = fetch_fulltext(rows, ["ok.example", "shut.example", "nytimes.com"], tmp / "cache", min_interval=0)
     if old_contact is None:
         os.environ.pop(CONTACT_ENV)
     st_ = {r["url"]: r["fulltext_status"] for r in upd}
     assert st_["https://ok.example/story"] == "fetched" and st_["https://ok.example/members/x"] == "blocked:robots.txt"
-    assert st_["https://ok.example/pay"] == "blocked:paywall-or-too-short" and st_["https://www.nytimes.com/a.html"] == "blocked:outlet-terms"
+    assert st_["https://ok.example/pay"] == "blocked:paywall-or-too-short" and st_["https://www.nytimes.com/a.html"] == "blocked:site-policy"
     assert st_["https://shut.example/1"] == "blocked:http-403" and "https://shut.example/2" not in st_ and "https://other.example/x" not in st_
     assert report["ok.example"]["fetched"] == 1
 
@@ -5322,7 +5785,8 @@ def _selftest_units(tmp: Path):
                    "https://dead.example/": (403, {}, "no robots here")})
     HTTP.transport = web
     assert discover_feeds(home, "https://paper.example/") == ["https://paper.example/rss/latest.xml", "https://paper.example/comments/feed"]
-    nc = News(q, registry=[("paper.example", "The Paper", "Ghana"), ("dead.example", "Dead News", "Kenya")], workers=2)
+    nc = News(q, registry=[("paper.example", "The Paper", "Ghana"), ("dead.example", "Dead News", "Kenya"), ("bbc.com", "BBC News", "UK")], workers=2)
+    assert "bbc.com" not in nc.sites
     got = nc.hashtag(q.hashtags() + q.phrases(), "2026-03-01T00:00:00Z", "2026-04-01T00:00:00Z", 100)
     assert sorted(p.url for p in got) == ["https://paper.example/2026/03/march.html", "https://paper.example/2026/03/vigil.html"], [p.url for p in got]
     assert all(p.platform == "news" and p.author_name == "The Paper" for p in got) and web.calls.index("https://paper.example/news-sitemap.xml") < web.calls.index("https://paper.example/sitemap.xml")
@@ -5459,6 +5923,19 @@ def cmd_selftest(a):
     base = ["--type", "hashtag", "--value", "BlackLivesMatter", "--alias", "#BLM", "--counter", "#AllLivesMatter", "--data", str(tmp)]
     main(["init"] + base + ["--platforms", "bluesky,mastodon,sitemaps", "--site", "ghanaweb.com", "--since", "2026-01-01", "--until", "2026-12-31"])
     assert (tmp / "protocol.md").exists() and "ghanaweb.com/robots.txt" in (tmp / "sources.csv").read_text()
+    # ready-made approvals, a rerun keeps decisions, blocked sites can't be approved, other sources are approved by hand
+    main(["init"] + base + ["--platforms", "gdelt,reddit", "--country", "Ghana", "--site", "bbc.com", "--fulltext", "myjoyonline.com",
+                            "--approve", "gdelt,mastodon", "--reviewer", "Self Test"])
+    reg = load_registry(tmp)
+    assert approval(reg, "gdelt")[0] and approval(reg, "mastodon")[0] and not approval(reg, "bluesky")[0] and "site:3news.com" in reg
+    assert reg["site:bbc.com"]["decision"] == "blocked" and reg["fulltext:myjoyonline.com"]["decision"] == "blocked"
+    assert not approval(reg, "reddit")[0] and "site:ghanaweb.com" in reg
+    for bad in (["--approve", "reddit", "--reviewer", "x"], ["--approve", "gdelt"]):
+        try:
+            main(["init"] + base + bad)
+            raise AssertionError(f"init accepted {bad}")
+        except SystemExit:
+            pass
     main(["audit"] + base + ["--since", "2026-01-01", "--until", "2026-12-31"])
     main(["analyze"] + base + ["--since", "2026-01-01", "--until", "2026-12-31", "--lexical-only"])
     out = tmp / "outputs"
@@ -5568,7 +6045,7 @@ def cmd_selftest(a):
     atom = (b'<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>Notes</title><id>e1</id>'
             b'<link rel="alternate" href="https://site.example/notes"/><published>2026-02-01T09:00:00Z</published>'
             b'<author><name>B. Author</name></author><summary>black lives matter rally</summary></entry></feed>')
-    fr, fa = parse_feed(rss, "https://medium.com/feed/@writer", "medium"), parse_feed(atom, "https://site.example/feed", "web")
+    fr, fa = parse_feed(rss, "https://blog.example/feed", "web"), parse_feed(atom, "https://site.example/feed", "web")
     assert fr[0].text == "Why I marched\nWe walked for #BlackLivesMatter & justice." and fr[0].author_name == "A. Writer"
     assert fr[0].created_at.startswith("2026-06-03T10:00") and fa[0].url == "https://site.example/notes"
     assert fa[0].author_name == "B. Author" and q.matches(fa[0].text) == "black lives matter"
@@ -5603,18 +6080,25 @@ def main(argv=None):
 
     i = sub.add_parser("init", help="write protocol.md and sources.csv")
     query_args(i)
-    i.add_argument("--platforms", default="bluesky,mastodon,youtube,gdelt,guardian,nytimes")
-    i.add_argument("--site", action="append", help="a news site to read through its sitemaps, repeatable")
+    i.add_argument("--platforms", default=DEFAULT_PLATFORMS, help="sources to list in sources.csv")
+    i.add_argument("--site", action="append", help="a news site to list as site:<domain>, repeatable")
+    i.add_argument("--country", action="append", help="news: list every outlet of this country as site:<domain>, repeatable")
+    i.add_argument("--fulltext", action="append", help="a domain fetch-text may read, listed as fulltext:<domain>, repeatable")
+    i.add_argument("--approve", help=f"write the ready-made approvals for these sources, comma-separated: {', '.join(PRESET_APPROVALS)}")
+    i.add_argument("--reviewer", help="who read the terms and approves (needed with --approve)")
     i.add_argument("--since")
     i.add_argument("--until")
-    i.add_argument("--force", action="store_true")
-    i.add_argument("--country", action="append", help="accepted so init and collect take the same arguments; recorded in the protocol")
+    i.add_argument("--force", action="store_true", help="replace protocol.md and sources.csv, dropping every decision in them")
     i.set_defaults(fn=cmd_init)
 
     c = sub.add_parser("collect")
     query_args(c)
-    c.add_argument("--platforms", default=None, help=f"comma-separated sources (default: {DEFAULT_PLATFORMS}, plus feeds or sitemaps when their options are given)")
-    c.add_argument("--country", action="append", help="news: only outlets from this country, repeatable (default: every country)")
+    c.add_argument("--platforms", default=None, help=f"comma-separated sources (default: {DEFAULT_PLATFORMS}, plus feeds or "
+                   "sitemaps when their options are given). Each needs an approved row in sources.csv")
+    c.add_argument("--country", action="append", help="news: the outlets of this country, repeatable. news needs --country or --site")
+    c.add_argument("--dry-run", action="store_true", help="list each source, whether it is approved and the hosts it would contact, then stop")
+    c.add_argument("--keep-raw", action="store_true", help="also keep every response body in raw_responses/ (off by default; "
+                   "requests.jsonl always keeps each body's SHA-256)")
     c.add_argument("--sitemaps-per-site", type=int, default=6, help="news: most sitemap files read per site")
     c.add_argument("--workers", type=int, default=8, help="news: sites read at the same time")
     c.add_argument("--since", required=True)
@@ -5624,9 +6108,8 @@ def main(argv=None):
     c.add_argument("--limit", type=int, default=None, help="most posts per search string on each source (default: 5,000, "
                    "or no per-search cap when --max-posts is given)")
     c.add_argument("--feed", action="append", help="RSS or Atom feed URL, as URL or label=URL, repeatable")
-    c.add_argument("--outlet", action="append", help=f"named outlet for feeds: {', '.join(sorted(set(OUTLET_FEEDS) | set(OUTLET_SITES)))}")
-    c.add_argument("--site", action="append", help="news site domain: its sitemaps (sitemaps) or a Google News site search (feeds)")
-    c.add_argument("--google-news", action="store_true", help="feeds: add a Google News search across all outlets")
+    c.add_argument("--outlet", action="append", help=f"named outlet feed for feeds: {', '.join(sorted(OUTLET_FEEDS))}")
+    c.add_argument("--site", action="append", help="news site domain for news and sitemaps, repeatable. Needs an approved site:<domain> row")
     c.add_argument("--sitemap", action="append", help="sitemap URL for the sitemaps source, repeatable")
     c.add_argument("--max-sitemaps", type=int, default=60, help="most sitemap files read per run")
     c.add_argument("--nyt-mode", choices=["search", "archive"], default="search")
@@ -5635,8 +6118,9 @@ def main(argv=None):
 
     f = sub.add_parser("fetch-text", help="fill in article text from public news and blog pages")
     f.add_argument("--data", required=True)
-    f.add_argument("--domains", nargs="+", help="read only these domains (default: every public site in the data)")
-    f.add_argument("--all-domains", action="store_true", help="read every public site in the data (the default when --domains is not given)")
+    f.add_argument("--domains", nargs="+", help="read only these of the approved domains (default: every fulltext:<domain> "
+                   "row approved in sources.csv)")
+    f.add_argument("--keep-raw", action="store_true", help="also keep every page in raw_responses/ (off by default)")
     f.add_argument("--workers", type=int, default=8, help="sites read at the same time, each one slowly")
     f.add_argument("--since")
     f.add_argument("--until")

@@ -5,7 +5,7 @@ Public posts are not the same as consent. In a survey of Twitter users (Fiesler 
 ## Collecting
 
 - Use only the routes in `sources.md`. Never log in as someone to collect, rotate accounts or IP addresses, solve CAPTCHAs, or work around a rate limit, a paywall or a block.
-- robots.txt says what a crawler may visit. It is not permission. Read the terms too, and record both in `sources.csv`. If permission is unclear, leave the source out or ask the site in writing.
+- robots.txt says what a crawler may visit. It is not permission. Read the terms too, and record both in `sources.csv`. If permission is unclear, leave the source out or ask the site in writing. The script reads only the sources and sites approved there, and never the sites on its blocked list (`SITE_RULES`).
 - Study hashtags, topics, public figures, organisations and outlets. Don't build a profile of a private individual.
 - Set `TITUS_SCRAPER_CONTACT` so sites can see who is collecting and reach you.
 - When a source needs a key or login you don't have, skip it. Never borrow someone else's account or key.
@@ -18,8 +18,8 @@ Public posts are not the same as consent. In a survey of Twitter users (Fiesler 
 - Keep the minimum: the analysis needs only text, time, platform and counts. Leave out profile details.
 - Keys stay in environment variables, never in files, notebooks or version control.
 - Say whether any text was sent to an outside AI service. Prefer local models for sensitive topics.
-- YouTube's developer policies limit how long you may keep API data. Run `purge --platform youtube --older-than-days 30` on their schedule and keep only derived statistics.
-- Deletion requests: `purge --author HANDLE`, then rerun `analyze` and `report`. Raw response files may also hold the person's posts inside larger pages, so delete those too when the request covers them.
+- YouTube's developer policies limit how long you may keep API data. The script deletes YouTube items 30 days after collection, each time a command loads the posts.
+- Deletion requests: `purge --author HANDLE`, then rerun `analyze` and `report`. Response bodies are not kept unless the run used `--keep-raw`. If it did, the files in `raw_responses/` may hold the person's posts inside larger pages, so delete those too when the request covers them.
 - A reasonable default is to delete raw text a few months after publishing, and keep aggregates and post ids.
 - If the data includes people in the EU or UK, data protection law applies even to an individual researcher. Write a short note on your lawful basis (usually legitimate interest), keep identifiers apart from text, and publish a removal contact.
 - Have a plan for a leaked key, unexpected private data in a response, or a takedown request: who acts, and how fast.

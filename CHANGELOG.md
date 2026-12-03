@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+Compliance fixes, part 1 of 3, from two outside reviews of the code.
+
+- `collect` reads only the sources approved in the run folder's `sources.csv`, and stops when the file is missing. A row is approved when `decision` is `approve` and `reviewer` and `date_checked` are filled in. Each news site needs its own `site:<domain>` row, and the manifest and `access_report.md` list every source and site that was skipped for want of an approval.
+- `init --approve gdelt,mastodon,bluesky --reviewer NAME` writes ready-made approvals for those three, with their conditions. `init --country` writes a row for each outlet of that country, `init --fulltext DOMAIN` writes a row for `fetch-text`, and a rerun keeps every decision already made.
+- `collect --dry-run` lists each source, whether it is approved and the hosts it would contact, and sends nothing.
+- `news` no longer reads all 170 outlets by default. It needs `--country` or `--site`.
+- A fixed blocked list (`SITE_RULES`), with a reason and a date for each entry, is checked before every request and every redirect: Google News, Reuters, AP, the BBC (feeds included), Al Jazeera, the NYT website and feeds (its APIs stay open) and The Guardian's website. Medium, GhanaWeb and MyJoyOnline are headlines only: feed items keep the title and at most 50 words of summary, and `fetch-text` never reads their pages. The Google News routes (`feeds --site`, `--google-news`, the Google-based `--outlet` names) are gone, and `--outlet` now knows only npr and pbs.
+- robots.txt is read with protego, following RFC 9309 (wildcards, the longest rule wins). A 401, 403 or 429 answer, a server error or a network failure now closes the site for the run, where before it opened it. Redirects are followed by hand, at most 5, and each one is checked against the blocked list and robots.txt. The feeds collector is checked too, and robots rules are kept for at most 24 hours. Credentials are never sent on to another host.
+- `fetch-text` reads only the sites with an approved `fulltext:<domain>` row. There is no "every domain" default any more, and `--all-domains` is gone. Cached text is used again only after robots.txt still allows the page.
+- Response bodies are no longer saved by default. `collect --keep-raw` (and `fetch-text --keep-raw`) saves them as before. `requests.jsonl` still records each body's SHA-256, and now records refused requests with the reason.
+- Reddit, YouTube and the Guardian API are restricted and out of the default sources. Each needs `approval_ref` in `sources.csv`: the Reddit for Researchers approval, who approved the YouTube use, or a licence from the Guardian. YouTube items are deleted automatically 30 days after collection, whenever a command loads the posts.
+- `protego` joins the requirements.
+- The self-test covers the blocked list, robots.txt failures, redirects to blocked or disallowed pages, raw capture, approvals, `init --approve`, the dry run, news without a country, Medium summaries and the YouTube expiry.
+
 ## 2.3.2 (30 November 2026)
 
 - `collect --max-posts N` caps the number of posts across all sources together. The budget is shared evenly among the sources that can run, a source that returns fewer passes the rest of its share on, and a source that returns more keeps posts spread across the window. It replaces the default cap of 5,000 posts per search string on each source, which still applies when no number is given. `manifest.jsonl` records each source's share. SKILL.md tells Claude to turn a number given in plain words ("I need 100 posts") into `--max-posts`.

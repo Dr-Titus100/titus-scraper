@@ -2,27 +2,29 @@
 
 titus-scraper is a skill for Claude, and a command-line tool for anyone, that studies a hashtag, a topic or a public account across public social posts and news, or compares two to four topics side by side. Give it `#BlackLivesMatter`, a list of spellings such as `#MakeAmericaGreatAgain,#MAGA,#maga`, "Make America Great Again" or `user@mastodon.social`, and it collects public posts and articles through official APIs, feeds and sitemaps, audits the data, analyses the text, and produces one PDF: a news-style blog post on what people said and what the news reported, with seven key figures, every important finding and the ten most relevant sources. `report --full` adds the full analysis report behind it.
 
-It reads public material only, through the routes each source offers for machines. It never logs in on anyone's behalf, gets around a paywall, a rate limit or a block, or uses scraping tools that break a platform's terms.
+It reads public material only, through the routes each source offers for machines, and only from the sources you approve in the study's source registry (`sources.csv`) after reading their terms. It never logs in on anyone's behalf, gets around a paywall, a rate limit or a block, or uses scraping tools that break a platform's terms.
 
 ## Sources
 
 | Kind | Sources |
 |---|---|
-| Social | Bluesky, Mastodon (several servers), YouTube, Reddit, Threads, Instagram |
-| News APIs | GDELT, the Guardian (full text), The New York Times (Article Search and Archive API, metadata only) |
-| World news | about 170 English-language outlets in every region through their public sitemaps and feeds, with no key (GhanaWeb, TV3 News, The New York Times, BBC News, Al Jazeera, Punch, The Hindu, ABC Australia and more), plus any site with `--site` |
-| Blogs | Medium and WordPress.com tag feeds built from the query, and any RSS or Atom feed: personal sites, Medium authors, Substack |
+| Social | Bluesky, Mastodon (several servers), Threads, Instagram. YouTube and Reddit with the approval each one needs |
+| News APIs | GDELT, The New York Times (Article Search and Archive API, metadata only). The Guardian API only under a licence from the Guardian |
+| World news | the outlets of the countries you name, from a list of about 170 English-language outlets (GhanaWeb, TV3 News, Punch, The Hindu, ABC Australia and more), plus any site with `--site`, through their public sitemaps and feeds, with no key |
+| Blogs | Medium and WordPress.com tag feeds built from the query (Medium as headlines and short summaries), and any RSS or Atom feed: personal sites, Substack |
 
-Article text from news sites comes through `fetch-text`, for domains you allow after reading their terms. The tool checks each page against robots.txt and for paywalls, spaces requests to a site at least 10 seconds apart, and a block stops all requests to that site.
+Every source needs an approved row in `sources.csv`. `init` writes the file, and `init --approve gdelt,mastodon,bluesky --reviewer NAME` fills in ready-made approvals for those three. Approve the rest by hand after reading each one's terms. `collect --dry-run` lists what would run and which hosts it would contact, without sending anything. A fixed blocked list in the script keeps out Google News, Reuters, AP, the BBC, Al Jazeera, the NYT website and feeds, and The Guardian's website, and keeps Medium, GhanaWeb and MyJoyOnline to headlines.
 
-When a source needs a key or login that isn't set, the run skips it and carries on with the open sources. `access_report.md` lists each skipped source, why, and how to add the key. X, LinkedIn, Facebook and TikTok have no free official route to public posts, so they are left out and the report says so.
+Article text from news sites comes through `fetch-text`, only for the sites you approve as `fulltext:<domain>` after reading their terms. The tool checks each page and each redirect against robots.txt (and treats a site whose robots.txt can't be read as closed), checks for paywalls, spaces requests to a site at least 10 seconds apart, and a block stops all requests to that site.
+
+When a source needs a key or login that isn't set, the run skips it and carries on with the other approved sources. `access_report.md` lists each skipped source, why, and how to add the key. X, LinkedIn, Facebook and TikTok have no free official route to public posts, so they are left out and the report says so.
 
 ## What the analysis covers
 
 - A written protocol and source registry before collection (`init`)
 - A query dictionary that keeps exact hashtags, phrases and counter-tags apart, so you can report results per match type. One topic can take many hashtags in any case (`#MAGA`, `#maga`, `#MakeAmericaGreatAgain`), merged case-insensitively
 - `compare` for two to four topics: volume and peaks, tone and stance side by side with 95% intervals for each difference, distinctive words, and overlap (shared posts, accounts active on both, shared hashtags), in one PDF with a comparison post
-- Every raw response kept unchanged, and a request log with checksums and no secrets
+- A request log with a checksum for every response and no secrets, and the raw responses themselves with `--keep-raw`
 - Cleaning that keeps raw, normalised and model versions of the text, merges exact and near-duplicates (MinHash), sets reposts aside and flags suspect accounts
 - A data-quality audit before any model runs: exclusions per source, gaps, failed requests, account and outlet concentration, source overlap
 - Sentiment, emotion and stance with 95% intervals, topics (BERTopic plus an NMF baseline with a stability score), keyness, word and hashtag networks, entities and descriptives
@@ -121,8 +123,12 @@ The self-test runs every collector against canned responses and every offline st
 export TITUS_SCRAPER_CONTACT="you@example.org"   # identifies your requests to sites
 Q=(--type hashtag --value BlackLivesMatter --alias "#BLM" --counter "#AllLivesMatter" --exclude "bureau of land management")
 
-python skills/titus-scraper/scripts/titus_scraper.py init     "${Q[@]}" --platforms bluesky,mastodon,gdelt,guardian,sitemaps --site ghanaweb.com --data runs/blm
-python skills/titus-scraper/scripts/titus_scraper.py collect  "${Q[@]}" --platforms bluesky,mastodon,gdelt,guardian,sitemaps --site ghanaweb.com \
+python skills/titus-scraper/scripts/titus_scraper.py init     "${Q[@]}" --platforms bluesky,mastodon,gdelt,sitemaps --site ghanaweb.com \
+                                            --approve gdelt,mastodon,bluesky --reviewer "Your Name" --data runs/blm
+# read the terms of sitemaps and of ghanaweb.com, then set decision=approve, reviewer and date_checked on their rows in runs/blm/sources.csv
+python skills/titus-scraper/scripts/titus_scraper.py collect  "${Q[@]}" --platforms bluesky,mastodon,gdelt,sitemaps --site ghanaweb.com \
+                                            --since 2026-05-01 --until 2026-11-01 --data runs/blm --dry-run   # what would run
+python skills/titus-scraper/scripts/titus_scraper.py collect  "${Q[@]}" --platforms bluesky,mastodon,gdelt,sitemaps --site ghanaweb.com \
                                             --since 2026-05-01 --until 2026-11-01 --data runs/blm
 python skills/titus-scraper/scripts/titus_scraper.py audit    "${Q[@]}" --since 2026-05-01 --until 2026-11-01 --data runs/blm
 python skills/titus-scraper/scripts/titus_scraper.py analyze  "${Q[@]}" --since 2026-05-01 --until 2026-11-01 --stance-target "the Black Lives Matter movement" --data runs/blm
@@ -152,17 +158,17 @@ To set the number yourself, use `--max-posts`. It is a total across all sources 
 python skills/titus-scraper/scripts/titus_scraper.py collect --type hashtag --value BlackLivesMatter --max-posts 100 --since 2026-05-01 --until 2026-11-01 --data runs/blm
 ```
 
-The run shares the total evenly among the sources that can run (sources without a key don't count). A source that returns fewer than its share passes the rest to the sources after it. A source that returns more keeps posts spread evenly across the window, from the earliest to the latest. `manifest.jsonl` records each source's share.
+The run shares the total evenly among the sources that can run (sources without a key or an approval don't count). A source that returns fewer than its share passes the rest to the sources after it. A source that returns more keeps posts spread evenly across the window, from the earliest to the latest. `manifest.jsonl` records each source's share.
 
 With Claude, ask in plain words, such as "I need 100 posts" or "get about 2,000 posts from all sources", and the skill passes the number as `--max-posts`. `--limit N` changes the per-search cap from 5,000 to N, for example to collect more from one busy hashtag without setting a total.
 
 ## Keys
 
-Set these as environment variables for the sources you use: `BSKY_HANDLE` and `BSKY_APP_PASSWORD`, `YOUTUBE_API_KEY`, `GUARDIAN_API_KEY`, `NYT_API_KEY`, `REDDIT_CLIENT_ID` and `REDDIT_CLIENT_SECRET`, `THREADS_ACCESS_TOKEN`, `IG_USER_ID` and `IG_ACCESS_TOKEN`. Mastodon, GDELT, feeds and sitemaps need none. `python skills/titus-scraper/scripts/titus_scraper.py check` shows which sources are ready.
+Set these as environment variables for the sources you use: `BSKY_HANDLE` and `BSKY_APP_PASSWORD`, `YOUTUBE_API_KEY`, `GUARDIAN_API_KEY`, `NYT_API_KEY`, `REDDIT_CLIENT_ID` and `REDDIT_CLIENT_SECRET`, `THREADS_ACCESS_TOKEN`, `IG_USER_ID` and `IG_ACCESS_TOKEN`. Mastodon, GDELT, feeds and sitemaps need none. Every source, with a key or without, also needs its approval in `sources.csv`. `python skills/titus-scraper/scripts/titus_scraper.py check` shows which sources are ready.
 
 ## Using it responsibly
 
-Read [references/ethics.md](skills/titus-scraper/references/ethics.md) before publishing. In short: lead with aggregates, name and quote public figures and organisations but not ordinary users, never publish the raw dataset, honour deletion requests with `purge`, and follow each source's terms. Platform rules change often, so check each source's terms before each study and record the check in `sources.csv`.
+Read [references/ethics.md](skills/titus-scraper/references/ethics.md) before publishing. In short: lead with aggregates, name and quote public figures and organisations but not ordinary users, never publish the raw dataset, honour deletion requests with `purge`, and follow each source's terms. YouTube items are deleted automatically 30 days after collection. Platform rules change often, so check each source's terms before each study and record the check in `sources.csv`.
 
 ## Repository layout
 
