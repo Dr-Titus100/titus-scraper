@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.4.0 (3 December 2026)
+## 2.4.0 (4 December 2026)
 
 This release puts into practice the 16 changes suggested by two outside compliance reviews of the code. It came in three parts, and it also makes the repository a plugin for Codex and the ChatGPT desktop app.
 
