@@ -51,7 +51,7 @@ Each release on the [Releases page](https://github.com/Dr-Titus100/titus-scraper
 ### Claude (claude.ai and the desktop app)
 
 1. In Settings, open Capabilities, and turn on Create and edit files ("Code execution and file creation" in older layouts).
-2. Open [Customize > Skills](https://claude.ai/customize/skills), choose "Upload a skill" and select `titus-scraper.zip`.
+2. Open [Plugins > Skills](https://claude.ai/plugins), choose "Skills", click "Add" > "Upload plugin" and select `titus-scraper.zip`.
 3. Turn the skill on in your skills list. Then ask Claude, for example, "Use titus-scraper to study #BlackLivesMatter on Bluesky, Mastodon, GDELT and GhanaWeb over the last six months".
 
 Claude's code sandbox can limit which websites the tool reaches. For a full study, Claude Code, Codex or the command line on your own computer works best.
