@@ -1,0 +1,20 @@
+{
+  "name": "titus-scraper",
+  "interface": {
+    "displayName": "Titus Scraper"
+  },
+  "plugins": [
+    {
+      "name": "titus-scraper",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

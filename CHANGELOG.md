@@ -2,7 +2,7 @@
 
 ## 2.4.0 (3 December 2026)
 
-This release puts into practice the 16 changes suggested by two outside compliance reviews of the code. It came in three parts.
+This release puts into practice the 16 changes suggested by two outside compliance reviews of the code. It came in three parts, and it also makes the repository a plugin for Codex and the ChatGPT desktop app.
 
 Compliance fixes, part 1 of 3.
 
@@ -41,6 +41,11 @@ Compliance fixes, part 3 of 3.
 - Items from outlets whose terms forbid AI use (`ai_use=forbidden`: AP, the BBC, Reuters, Medium) stay out of the reading packet. The packet and the report say how many.
 - The ethics guide now explains when the GDPR applies (Article 3), the Article 6 basis, the separate Article 9 condition for political opinions and other special categories, and the Article 89 safeguards. It also separates private files from public ones and asks for a record of where the work runs.
 - The self-test covers the register, the AI-use flag, TDMRep files and headers, RSL licences, page opt-outs, the ethics gate, retention and `export`.
+
+Plugin files.
+
+- The repository is now a plugin for Codex and the ChatGPT desktop app as well as Claude Code. A new `plugin.json` at the top of the repository describes the plugin in OpenAI's format, and `.agents/plugins/marketplace.json` lists it, so `codex plugin marketplace add Dr-Titus100/titus-scraper` makes it available in Codex and in the ChatGPT desktop app. The README explains both, with the `/plugins` menu in Codex and the steps to add the marketplace in ChatGPT.
+- A new test, `tests/test_plugin_files.py`, checks that the Claude and OpenAI plugin files give the same name, the same description and the script's version, that the CHANGELOG has a section for that version and that each marketplace entry leads to the skill. A release now changes the version in four places: `VERSION` in the script, `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json` and `plugin.json`.
 
 ## 2.3.2 (30 November 2026)
 

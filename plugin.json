@@ -1,0 +1,38 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "titus-scraper",
+  "version": "2.4.0",
+  "description": "Studies a hashtag, topic or public account across public social posts, world news sites and blogs, through official APIs, feeds and sitemaps. Audits the data, runs sentiment, topic, keyness and network analysis with intervals and robustness checks, and writes a news-style blog post with its key figures in one PDF.",
+  "author": {
+    "name": "Titus Nyarko Nde",
+    "url": "https://github.com/Dr-Titus100"
+  },
+  "homepage": "https://github.com/Dr-Titus100/titus-scraper",
+  "repository": "https://github.com/Dr-Titus100/titus-scraper",
+  "license": "MIT",
+  "keywords": [
+    "social-media",
+    "news",
+    "text-analysis",
+    "sentiment",
+    "research",
+    "scraping"
+  ],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Titus Scraper",
+        "shortDescription": "Studies a hashtag, topic or account across public social posts and world news, and writes a news-style report.",
+        "longDescription": "Studies a hashtag, topic or public account across public social posts, world news sites and blogs, through official APIs, feeds and sitemaps. Audits the data, runs sentiment, topic, keyness and network analysis with intervals and robustness checks, and writes a news-style blog post with its key figures in one PDF. Reads only the sources approved in the study's registry, and skips and explains the rest. It reads Bluesky, Mastodon and Threads, YouTube and Reddit with approval, GDELT, blogs and English-language news sites in named countries.",
+        "developerName": "Titus Nyarko Nde",
+        "category": "Productivity",
+        "websiteURL": "https://github.com/Dr-Titus100/titus-scraper",
+        "defaultPrompt": [
+          "Use titus-scraper to study #BlackLivesMatter on Bluesky, Mastodon and GDELT over the last six months.",
+          "Compare #MAGA and #MakeAmericaGreatAgain on Bluesky and Mastodon.",
+          "Write a news-style report on what public posts say about this topic."
+        ]
+      }
+    }
+  }
+}
