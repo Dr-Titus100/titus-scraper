@@ -74,13 +74,33 @@ cp -r titus-scraper/skills/titus-scraper ~/.claude/skills/
 
 ### ChatGPT
 
-In the ChatGPT app, go to Skills, select Create, then select "Upload from your computer" and choose `titus-scraper.zip`. OpenAI lists skills for Business, Enterprise, Healthcare and Edu workspaces, and a workspace admin may need to turn them on. OpenAI's guide is [Skills in ChatGPT](https://help.openai.com/en/articles/20001066-skills-in-chatgpt).
+ChatGPT has two ways in.
+
+- **Upload the skill.** In the sidebar, select Plugins, open the Skills tab, select Add, then select "Upload from your computer" and choose `titus-scraper.zip`. OpenAI lists skills for Business, Enterprise, Healthcare and Edu workspaces, and a workspace admin may need to turn them on. OpenAI's guide is [Skills in ChatGPT](https://help.openai.com/en/articles/20001066-skills-in-chatgpt).
+- **Install the plugin in the desktop app.** In Work mode, open the Plugins Directory, select Add, then Add Marketplace, and enter `Dr-Titus100/titus-scraper`. Titus Scraper then appears under its own source, ready to install. If you already ran the Codex command below, the source is there already. Restart the app if it doesn't appear.
+
+The plugin isn't in OpenAI's public Plugins Directory, so ChatGPT on the web can't install it from a search.
 
 As in claude.ai, ChatGPT's code environment can limit which websites the tool reaches, so the tool may miss some sources there. Codex or the command line on your own computer runs a full study.
 
 ### Codex
 
-Codex loads skills from `~/.agents/skills` in your home folder, or from `.agents/skills` inside a project:
+Add this repository as a plugin marketplace and install the plugin:
+
+```
+codex plugin marketplace add Dr-Titus100/titus-scraper
+codex plugin add titus-scraper@titus-scraper
+```
+
+The second command installs the plugin. To install it from a menu instead, after the first command:
+
+1. Run `codex` in your terminal to start a Codex session.
+2. Type `/plugins` in that session to open the plugin browser, which lists plugins by marketplace.
+3. Find Titus Scraper in the list, under its own marketplace of the same name, and install it.
+
+To update it later, run `codex plugin marketplace upgrade titus-scraper`. OpenAI's guide is [Package your plugin](https://developers.openai.com/plugins/build/plugins).
+
+To copy the skill folder in by hand instead, put it in `~/.agents/skills` in your home folder, or in `.agents/skills` inside a project:
 
 ```
 git clone https://github.com/Dr-Titus100/titus-scraper.git
@@ -88,7 +108,7 @@ mkdir -p ~/.agents/skills
 cp -r titus-scraper/skills/titus-scraper ~/.agents/skills/
 ```
 
-Then install the Python packages, as in the Command line section below. The collectors read websites, so Codex needs network access when it runs them. If its sandbox blocks the network, allow access when Codex asks, or change the sandbox setting for the session. OpenAI's guide is [Build skills](https://developers.openai.com/codex/build-skills).
+Either way, install the Python packages next, as in the Command line section below. The collectors read websites, so Codex needs network access when it runs them. If its sandbox blocks the network, allow access when Codex asks, or change the sandbox setting for the session. OpenAI's guide is [Build skills](https://developers.openai.com/codex/build-skills).
 
 ### Command line
 
@@ -181,12 +201,15 @@ titus-scraper/
 ├── .claude-plugin/
 │   ├── plugin.json            the plugin manifest for Claude Code
 │   └── marketplace.json       lets /plugin marketplace add install it
+├── .agents/plugins/
+│   └── marketplace.json       lets Codex and the ChatGPT desktop app install it
+├── plugin.json                the plugin manifest for Codex and ChatGPT
 ├── skills/titus-scraper/      the skill, and the contents of the release zip
 │   ├── SKILL.md               the skill's instructions for Claude
 │   ├── scripts/
 │   │   └── titus_scraper.py   the tool, one Python file
 │   └── references/            protocol, sources, methods, validation, ethics
-├── tests/                     metadata checks and the offline self-test
+├── tests/                     metadata, plugin file and terms register checks, and the offline self-test
 ├── .github/workflows/         tests on every push and pull request, and the release zip
 ├── requirements.txt           Python packages for pip
 ├── environment.yml            the same packages for conda
