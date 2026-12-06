@@ -41,6 +41,7 @@ The script also carries `SITE_RULES`, a fixed list checked before every request 
 | nytimes.com | blocked, feeds included. The NYT APIs (api.nytimes.com) stay open |
 | theguardian.com | blocked, feeds included. The Guardian API is the restricted `guardian` source |
 | medium.com, ghanaweb.com, myjoyonline.com | headlines only: titles and short summaries from feeds and sitemaps, never the article page or the full feed text |
+| threads.com, threads.net, instagram.com | blocked: their robots.txt disallows every bot without its own rules, and Meta's Automated Data Collection Terms bar automated collection without Meta's written permission. The Threads API (graph.threads.com) and the Instagram API (graph.facebook.com) stay open as the `threads` and `instagram` sources |
 
 Each entry has its reason and the date it was added. Change one only after reading that site's current terms.
 

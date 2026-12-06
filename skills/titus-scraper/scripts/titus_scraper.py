@@ -304,6 +304,14 @@ SITE_RULES = {
     "medium.com": ("headlines", "Medium's terms restrict scraping and text mining of stories", "2026-12-03"),
     "ghanaweb.com": ("headlines", "GhanaWeb's terms restrict copying its content", "2026-12-03"),
     "myjoyonline.com": ("headlines", "MyJoyOnline's terms forbid reproducing or copying its content", "2026-12-03"),
+    "threads.com": ("block", "Threads' robots.txt disallows every other bot, and Meta's Automated Data Collection Terms bar automated "
+                    "collection without Meta's written permission. Use the Threads API instead", "2026-12-06"),
+    "threads.net": ("block", "Threads' old address, which forwards to threads.com and carries the same robots.txt", "2026-12-06"),
+    "graph.threads.com": ("api", "The official Threads API, used under Meta's Platform Terms", "2026-12-06"),
+    "graph.threads.net": ("api", "The official Threads API at its old address, used under Meta's Platform Terms", "2026-12-06"),
+    "instagram.com": ("block", "Instagram's robots.txt disallows every other bot, and Meta's Automated Data Collection Terms bar "
+                      "automated collection without Meta's written permission. The instagram source uses the API on graph.facebook.com",
+                      "2026-12-06"),
 }
 SUMMARY_WORDS = 50          # most words kept from a feed item of a headlines-only site
 ROBOTS_SOURCES = {"feeds", "sitemaps", "news", "blogs", "fetch-text", "transcribe"}   # sources that read websites, not APIs
@@ -3570,11 +3578,13 @@ def fig_sentiment_time(df, path):
 
 
 def fig_network(g, path, max_labels=60):
+    """Words used in the same post are joined, and a line's width shows how many posts use both. This map has
+    more lines than the hashtag map, so they stay thinner and lighter, and a key gives the post counts."""
     import networkx as nx
     plt, fig, ax = _fig(7.0, 5.6)
     if g.number_of_nodes():
         pos = nx.spring_layout(g, k=0.7, seed=7, weight="weight")
-        nx.draw_networkx_edges(g, pos, alpha=0.18, edge_color=MUTED, ax=ax)
+        draw_count_edges(g, pos, ax, top=4.5, alpha=0.35)
         nodes = list(g.nodes)
         nx.draw_networkx_nodes(g, pos, nodelist=nodes, ax=ax, alpha=0.9, linewidths=0.8, edgecolors=SURFACE,
                                node_size=[25 + 2.5 * g.nodes[n]["count"] ** 0.8 for n in nodes],
@@ -3584,11 +3594,11 @@ def fig_network(g, path, max_labels=60):
     ax.axis("off")
     return _save(plt, fig, path)
 
-def tag_edge_width(lo: int, hi: int):
-    """Line width for a pair of hashtags used together in x posts: 0.6 for the rarest pair on the map, 6.0 for the
-    most common. The square root keeps a few very common pairs from making every other line look the same."""
+def count_edge_width(lo: int, hi: int, top: float = 6.0):
+    """Line width for a pair used together in x posts: 0.6 for the rarest pair on the map, `top` for the most
+    common. The square root keeps a few very common pairs from making every other line look the same."""
     a, b = math.sqrt(lo), math.sqrt(hi)
-    return lambda x: 0.6 + 5.4 * ((math.sqrt(x) - a) / (b - a) if b > a else 0.5)
+    return lambda x: 0.6 + (top - 0.6) * ((math.sqrt(x) - a) / (b - a) if b > a else 0.5)
 
 
 def width_key_counts(lo: int, hi: int) -> list[int]:
@@ -3597,13 +3607,32 @@ def width_key_counts(lo: int, hi: int) -> list[int]:
     return sorted({lo, mid, hi})
 
 
+def draw_count_edges(g, pos, ax, top: float = 6.0, alpha: float = 0.5):
+    """Draws the lines of a same-post network with their width set by the number of posts that use both ends
+    (the edge weight), thin lines first so the strong links stay on top, and adds a key with the post counts."""
+    import networkx as nx
+    from matplotlib.lines import Line2D
+    order = sorted(g.edges(data=True), key=lambda e: e[2].get("weight", 1))
+    if not order:
+        return
+    w = [d.get("weight", 1) for _, _, d in order]
+    lo, hi = min(w), max(w)
+    scale = count_edge_width(lo, hi, top)
+    shade = lambda x: INK2 if scale(x) > top / 2 else MUTED
+    nx.draw_networkx_edges(g, pos, edgelist=[(a, b) for a, b, _ in order], ax=ax, alpha=alpha,
+                           width=[scale(x) for x in w], edge_color=[shade(x) for x in w])
+    handles = [Line2D([], [], color=shade(c), alpha=alpha, linewidth=scale(c), label=f"{c:,} post{'s' if c != 1 else ''}")
+               for c in width_key_counts(lo, hi)]
+    ax.legend(handles=handles, title="Used together in", loc="best", frameon=False, fontsize=7,
+              title_fontsize=7, handlelength=2.6, labelcolor=INK2)
+
+
 def fig_hashtag_map(g, path, max_labels=45):
     """Hashtag network map: hashtags used in the same post are joined, and a line's width shows how many posts
     use both. Small separate clusters are kept near the main one, so the map reads as one picture, and labels
     carry a white halo so they stay legible. A key in the corner gives the post counts behind the line widths."""
     import networkx as nx
     from matplotlib import patheffects
-    from matplotlib.lines import Line2D
     plt, fig, ax = _fig(7.0, 6.2)
     if g.number_of_nodes():
         comps = sorted(nx.connected_components(g), key=len, reverse=True)
@@ -3617,18 +3646,7 @@ def fig_hashtag_map(g, path, max_labels=45):
             pos = nx.kamada_kawai_layout(lay, weight="dist")
         except Exception:
             pos = nx.spring_layout(lay, k=1.6 / math.sqrt(lay.number_of_nodes()), seed=7, iterations=300)
-        order = sorted(g.edges(data=True), key=lambda e: e[2].get("weight", 1))
-        w = [d.get("weight", 1) for _, _, d in order]
-        lo, hi = (min(w), max(w)) if w else (1, 1)
-        scale = tag_edge_width(lo, hi)
-        if order:
-            # thin lines first, so the strong links are drawn on top and stay visible
-            nx.draw_networkx_edges(g, pos, edgelist=[(a, b) for a, b, _ in order], ax=ax, alpha=0.5,
-                                   width=[scale(x) for x in w], edge_color=[INK2 if scale(x) > 3 else MUTED for x in w])
-            handles = [Line2D([], [], color=INK2 if scale(c) > 3 else MUTED, alpha=0.5, linewidth=scale(c),
-                              label=f"{c:,} post{'s' if c != 1 else ''}") for c in width_key_counts(lo, hi)]
-            ax.legend(handles=handles, title="Used together in", loc="best", frameon=False, fontsize=7,
-                      title_fontsize=7, handlelength=2.6, labelcolor=INK2)
+        draw_count_edges(g, pos, ax)
         nodes = list(g.nodes)
         nx.draw_networkx_nodes(g, pos, nodelist=nodes, ax=ax, alpha=0.92, linewidths=0.8, edgecolors=SURFACE,
                                node_size=[40 + 6 * g.nodes[x]["count"] ** 0.8 for x in nodes],
@@ -4170,7 +4188,7 @@ def build_pdf(data_dir, blog_path, out_path, title=None, author="", full=False, 
                 "wordcloud": "Word cloud. Word size follows how often the word is used.",
                 "top_terms": "The 20 most used words, with the number of posts and articles that use each one.",
                 "network": "Word network. Arrows point from a word to the word that often follows it." if meta.get("network", "post") == "flow"
-                           else "Word network. Lines join words used in the same post.",
+                           else "Word network. Lines join words used in the same post. Thicker lines mean more posts use both.",
                 "hashtags": "Hashtag network. Lines join hashtags used in the same post. Thicker lines mean more posts use both.",
                 "sentiment": "Share of items scored negative, neutral and positive, by source.",
                 "sentiment_time": f"Mean sentiment per {sword}, from -1 (negative) to +1 (positive), for all items and each source."}
@@ -4344,7 +4362,7 @@ def build_pdf(data_dir, blog_path, out_path, title=None, author="", full=False, 
                                        [1.6 * inch, 1.6 * inch, 1.0 * inch, 1.2 * inch]))
         else:
             story += fig_flow("network", "Word co-occurrence network. Words are linked when they appear in the same post at least "
-                                         f"{meta.get('min_edge', 5)} times. Colours mark communities of words that travel together. "
+                                         f"{meta.get('min_edge', 5)} times. Thicker lines mean more posts use both, and colours mark communities of words that travel together. "
                                          "The GEXF file in outputs/ opens in Gephi.")
         if keys:
             story.append(Paragraph("Words that set groups apart (keyness)", h3))
@@ -6268,6 +6286,11 @@ def _selftest_policy(tmp: Path):
     assert site_rule("https://api.nytimes.com/svc/x")[1] == "api" and site_rule("https://www.nytimes.com/a.html")[1] == "block"
     assert policy_refusal("https://feeds.bbci.co.uk/news/rss.xml") and not policy_refusal("https://api.nytimes.com/svc/x")
     assert not policy_refusal("https://medium.com/feed/tag/x", "blogs") and policy_refusal("https://medium.com/@a/story", "fetch-text")
+    assert policy_refusal("https://www.threads.com/@a/post/1") and policy_refusal("https://www.threads.net/@a")
+    assert policy_refusal("https://www.instagram.com/explore/tags/x/") and not policy_refusal("https://graph.facebook.com/v21.0/ig_hashtag_search")
+    assert not policy_refusal("https://graph.threads.com/v1.0/keyword_search") and not policy_refusal("https://graph.threads.net/v1.0/me")
+    th = pd.DataFrame({"url": ["https://www.threads.com/@a/post/1", "https://www.instagram.com/p/x/"], "author_handle": ["a", "b"]})
+    assert not ai_barred_mask(th).any(), "posts from the Threads and Instagram APIs stay in the reading packet"
     saved = HTTP
     robots_r = "User-agent: *\nDisallow: /*?source=\nDisallow: /private\nAllow: /private/open\n"
     web = FakeWeb({"https://r.example/robots.txt": (200, {}, robots_r),
@@ -6530,10 +6553,10 @@ def _selftest_optouts(tmp: Path):
 
 def _selftest_units(tmp: Path):
     global HTTP
-    sc = tag_edge_width(3, 300)
+    sc = count_edge_width(3, 300)
     assert abs(sc(3) - 0.6) < 1e-9 and abs(sc(300) - 6.0) < 1e-9 and sc(3) < sc(30) < sc(300), "hashtag line widths"
     k = width_key_counts(3, 300)
-    assert abs(tag_edge_width(5, 5)(5) - 3.3) < 1e-9 and len(k) == 3 and k[0] == 3 and k[-1] == 300 and 3 < k[1] < 300
+    assert abs(count_edge_width(5, 5)(5) - 3.3) < 1e-9 and abs(count_edge_width(3, 300, 4.5)(300) - 4.5) < 1e-9 and len(k) == 3 and k[0] == 3 and k[-1] == 300 and 3 < k[1] < 300
     assert width_key_counts(4, 4) == [4] and width_key_counts(1, 2) == [1, 2]
     _selftest_policy(tmp / "policy")
     _selftest_limits(tmp / "limits")
