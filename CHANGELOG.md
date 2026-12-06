@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- The hashtag network map shows how often two hashtags are used together. A line's width grows with the number of posts that use both, from thin for the rarest pair on the map to thick for the most common, on a square-root scale so a few very common pairs don't flatten the rest. Strong links are drawn on top in a darker grey, and a key in the corner gives the post counts behind three line widths. Before, all lines looked about the same.
+- The explanation under the map says what the line widths mean, gives the range of post counts and names the three pairs used together most often. The captions say thicker lines mean more posts use both.
+- The self-test checks the width scale, the key and the explanation.
+
 ## 2.4.0 (4 December 2026)
 
 This release puts into practice the 16 changes suggested by two outside compliance reviews of the code. It came in three parts, and it also makes the repository a plugin for Codex and the ChatGPT desktop app.

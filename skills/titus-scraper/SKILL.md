@@ -157,7 +157,7 @@ Cleaning keeps three versions of each text (raw, normalised, and one for models)
 | Stance | zero-shot `MoritzLaurer/deberta-v3-base-zeroshot-v2.0` (favor, against, none), plus a stance by sentiment table |
 | Topics | BERTopic (200 or more posts) and an NMF baseline that always runs, refitted with three seeds to measure stability |
 | Keyness | log-odds with an informative Dirichlet prior: favor vs against, positive vs negative, each platform vs the rest, news vs social, later vs earlier half |
-| Networks | a directed word network built from all the collected text pooled together (posts, comments, headlines, articles, blogs, transcripts): an arrow A to B means B often follows A, and line width shows how often. `--network post` switches to the older same-post co-occurrence network. Plus a hashtag network with Louvain communities. Both saved as GEXF for Gephi |
+| Networks | a directed word network built from all the collected text pooled together (posts, comments, headlines, articles, blogs, transcripts): an arrow A to B means B often follows A, and line width shows how often. `--network post` switches to the older same-post co-occurrence network. Plus a hashtag network with Louvain communities, where line width shows how many posts use both tags. Both saved as GEXF for Gephi |
 | Main headlines | headlines grouped into stories across outlets, ranked by how many outlets ran them, with links (`headlines.json`) |
 | Sources | every news article and blog post with outlet, country and link (`sources.csv`) |
 | Entities | spaCy `en_core_web_sm` |
