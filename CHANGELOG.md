@@ -4,7 +4,9 @@
 
 - The hashtag network map shows how often two hashtags are used together. A line's width grows with the number of posts that use both, from thin for the rarest pair on the map to thick for the most common, on a square-root scale so a few very common pairs don't flatten the rest. Strong links are drawn on top in a darker grey, and a key in the corner gives the post counts behind three line widths. Before, all lines looked about the same.
 - The explanation under the map says what the line widths mean, gives the range of post counts and names the three pairs used together most often. The captions say thicker lines mean more posts use both.
+- The word network of `--network post` gets the same line widths and key. Its explanation already said thicker lines meant more posts, but every line had the same width. Its lines stay thinner and lighter than the hashtag map's, since it has more of them.
 - The self-test checks the width scale, the key and the explanation.
+- threads.com, threads.net and instagram.com join the blocked list (`SITE_RULES`), with rows in the terms register. Their robots.txt disallows every bot without its own rules and says automated collection needs Meta's written permission, under Meta's Automated Data Collection Terms. The `threads` and `instagram` sources are unchanged: they use the official APIs (graph.threads.com, which is listed as `api`, and graph.facebook.com). Posts from those APIs stay in the reading packet. The self-test checks both.
 
 ## 2.4.0 (4 December 2026)
 
