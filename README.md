@@ -11,7 +11,7 @@ It reads public material only, through the routes each source offers for machine
 | Social | Bluesky, Mastodon (several servers), Threads, Instagram. YouTube and Reddit with the approval each one needs |
 | News APIs | GDELT, The New York Times (Article Search and Archive API, metadata only). The Guardian API only under a licence from the Guardian |
 | World news | the outlets of the countries you name, from a list of about 170 English-language outlets (GhanaWeb, TV3 News, Punch, The Hindu, ABC Australia and more), plus any site with `--site`, through their public sitemaps and feeds, with no key |
-| Blogs | Medium and WordPress.com tag feeds built from the query (Medium as headlines and short summaries), and any RSS or Atom feed: personal sites, Substack |
+| Blogs | WordPress.com tag feeds built from the query, and any RSS or Atom feed: personal sites, Substack. Medium is blocked |
 
 Every source needs an approved row in `sources.csv`. `init` writes the file, and `init --approve gdelt,mastodon,bluesky --reviewer NAME` fills in ready-made approvals for those three. Approve the rest by hand after reading each one's terms. `collect --dry-run` lists what would run and which hosts it would contact, without sending anything. A fixed blocked list in the script keeps out Google News, Reuters, AP, the BBC, Al Jazeera, the NYT website and feeds, The Guardian's website, and the Threads and Instagram websites (their APIs stay open), and keeps Medium, GhanaWeb and MyJoyOnline to headlines.
 

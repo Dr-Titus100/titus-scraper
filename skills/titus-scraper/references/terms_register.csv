@@ -1,15 +1,15 @@
 domain,outlet,country,verdict,ai_use,terms_url,date_read,clause,reviewer
 ghanaweb.com,GhanaWeb,Ghana,headlines,unknown,https://www.ghanaweb.com/GhanaHomePage/disclaimer.php,2026-12-03,Reproduction is prohibited outside what the copyright notice allows,outside compliance reviews
 3news.com,TV3 News (3news),Ghana,unreviewed,unknown,,,,
-myjoyonline.com,MyJoyOnline,Ghana,headlines,unknown,https://www.myjoyonline.com/terms/,2026-12-03,The terms forbid reproducing or copying the content,outside compliance reviews
+myjoyonline.com,MyJoyOnline,Ghana,headlines,forbidden,https://www.myjoyonline.com/terms/,2026-12-10,"The terms allow access for personal use only, and forbid reproducing, duplicating or copying material from MyJoyOnline.com",repository owner
 citinewsroom.com,Citi Newsroom,Ghana,unreviewed,unknown,,,,
-graphic.com.gh,Graphic Online,Ghana,unreviewed,unknown,,,,
+graphic.com.gh,Graphic Online,Ghana,headlines,forbidden,https://www.graphic.com.gh/terms-of-use.html,2026-12-10,"The terms allow personal, non-commercial use only, and forbid making, transmitting or storing electronic copies of the material without permission",repository owner
 modernghana.com,Modern Ghana,Ghana,unreviewed,unknown,,,,
 gna.org.gh,Ghana News Agency,Ghana,unreviewed,unknown,,,,
 punchng.com,Punch,Nigeria,unreviewed,unknown,,,,
 premiumtimesng.com,Premium Times,Nigeria,unreviewed,unknown,,,,
 vanguardngr.com,Vanguard,Nigeria,unreviewed,unknown,,,,
-guardian.ng,The Guardian Nigeria,Nigeria,unreviewed,unknown,,,,
+guardian.ng,The Guardian Nigeria,Nigeria,headlines,forbidden,https://guardian.ng/terms-and-conditions-of-use/,2026-12-10,"The terms grant a licence for personal use only, and forbid reproducing, distributing or transmitting the site content without prior written consent",repository owner
 channelstv.com,Channels TV,Nigeria,unreviewed,unknown,,,,
 thecable.ng,TheCable,Nigeria,unreviewed,unknown,,,,
 dailytrust.com,Daily Trust,Nigeria,unreviewed,unknown,,,,
@@ -19,7 +19,7 @@ the-star.co.ke,The Star,Kenya,unreviewed,unknown,,,,
 monitor.co.ug,Daily Monitor,Uganda,unreviewed,unknown,,,,
 newvision.co.ug,New Vision,Uganda,unreviewed,unknown,,,,
 thecitizen.co.tz,The Citizen,Tanzania,unreviewed,unknown,,,,
-newtimes.co.rw,The New Times,Rwanda,unreviewed,unknown,,,,
+newtimes.co.rw,The New Times,Rwanda,blocked,unknown,https://www.newtimes.co.rw/terms-and-conditions,2026-12-10,"The terms allow personal, non-commercial copies only, and forbid downloading the content in a systematic or regular manner to create a database, or storing it in another website",repository owner
 news24.com,News24,South Africa,unreviewed,unknown,,,,
 dailymaverick.co.za,Daily Maverick,South Africa,unreviewed,unknown,,,,
 iol.co.za,IOL,South Africa,unreviewed,unknown,,,,
@@ -28,7 +28,7 @@ mg.co.za,Mail & Guardian,South Africa,unreviewed,unknown,,,,
 heraldonline.co.zw,The Herald,Zimbabwe,unreviewed,unknown,,,,
 newsday.co.zw,NewsDay,Zimbabwe,unreviewed,unknown,,,,
 lusakatimes.com,Lusaka Times,Zambia,unreviewed,unknown,,,,
-nyasatimes.com,Nyasa Times,Malawi,unreviewed,unknown,,,,
+nyasatimes.com,Nyasa Times,Malawi,blocked,unknown,https://www.nyasatimes.com/terms-of-use/,2026-12-10,"The terms forbid using any automated means, including agents, robots, scripts or spiders, to access, monitor, data scrape, copy or transfer any part of the NT Media Group network",repository owner
 mmegi.bw,Mmegi,Botswana,unreviewed,unknown,,,,
 namibian.com.na,The Namibian,Namibia,unreviewed,unknown,,,,
 thepoint.gm,The Point,Gambia,unreviewed,unknown,,,,
@@ -44,7 +44,7 @@ allafrica.com,AllAfrica,Africa (regional),unreviewed,unknown,,,,
 theafricareport.com,The Africa Report,Africa (regional),unreviewed,unknown,,,,
 apnews.com,Associated Press,United States,blocked,forbidden,https://apnews.com/termsofservice,2026-12-03,"Robots, spiders and scrapers are forbidden without written permission, and so is use of the content with AI",outside compliance reviews
 nytimes.com,The New York Times,United States,blocked,forbidden,https://help.nytimes.com/policies/115014893428-Terms-of-Service,2026-12-10,"The terms bar collecting pages and feeds by automated means. The NYT APIs are the permitted route, and their terms (section 1(e)(ii)) forbid using any NYT content to develop software or train an AI system",outside compliance reviews
-washingtonpost.com,The Washington Post,United States,unreviewed,unknown,,,,
+washingtonpost.com,The Washington Post,United States,blocked,forbidden,https://www.washingtonpost.com/terms-of-service/,2026-12-10,"The terms forbid using any automated means, such as crawlers, robots, scripts or spiders, to harvest, mine, compile, collect or scrape information, except to index it for a public search engine, entering content into a database or dataset, and any use with a machine learning or AI model or tool",repository owner
 usatoday.com,USA Today,United States,unreviewed,unknown,,,,
 latimes.com,Los Angeles Times,United States,unreviewed,unknown,,,,
 cnn.com,CNN,United States,unreviewed,unknown,,,,
@@ -59,7 +59,7 @@ axios.com,Axios,United States,unreviewed,unknown,,,,
 newsweek.com,Newsweek,United States,unreviewed,unknown,,,,
 time.com,TIME,United States,unreviewed,unknown,,,,
 theatlantic.com,The Atlantic,United States,unreviewed,unknown,,,,
-propublica.org,ProPublica,United States,unreviewed,unknown,,,,
+propublica.org,ProPublica,United States,blocked,forbidden,https://www.propublica.org/terms-of-service,2026-12-10,"The terms forbid any robot, scraper, crawler or other automated means to access, collect or copy the content, except public search engines and RSS readers used by individuals for personal use, and using it to train or develop AI or ML without written consent",repository owner
 nationalreview.com,National Review,United States,unreviewed,unknown,,,,
 motherjones.com,Mother Jones,United States,unreviewed,unknown,,,,
 theroot.com,The Root,United States,unreviewed,unknown,,,,
@@ -92,7 +92,7 @@ telegraph.co.uk,The Telegraph,United Kingdom,unreviewed,unknown,,,,
 thetimes.co.uk,The Times,United Kingdom,blocked,unknown,https://www.thetimes.co.uk/robots.txt,2026-12-10,robots.txt disallows every bot without its own rules (User-agent: * with Disallow: /),repository owner
 ft.com,Financial Times,United Kingdom,headlines,forbidden,https://www.ft.com/robots.txt,2026-12-10,"robots.txt: the FT prohibits any use of its content or data for machine learning or AI purposes, including training or developing AI",repository owner
 economist.com,The Economist,United Kingdom,unreviewed,unknown,,,,
-irishtimes.com,The Irish Times,Ireland,unreviewed,unknown,,,,
+irishtimes.com,The Irish Times,Ireland,blocked,unknown,https://www.irishtimes.com/policy-and-terms/terms-conditions/,2026-12-10,"The terms forbid reproducing, scraping, automatically summarising or aggregating the content without a licence or prior written permission",repository owner
 rte.ie,RTE News,Ireland,unreviewed,unknown,,,,
 thejournal.ie,TheJournal.ie,Ireland,unreviewed,unknown,,,,
 dw.com,DW,Germany,blocked,unknown,https://www.dw.com/robots.txt,2026-12-10,robots.txt: data mining or scraping the content by automated means is prohibited without Deutsche Welle's prior written permission,repository owner
@@ -100,12 +100,12 @@ france24.com,France 24,France,unreviewed,unknown,,,,
 rfi.fr,RFI,France,unreviewed,unknown,,,,
 euronews.com,Euronews,Europe (regional),unreviewed,unknown,,,,
 politico.eu,Politico Europe,Europe (regional),unreviewed,unknown,,,,
-thelocal.se,The Local,Sweden,unreviewed,unknown,,,,
+thelocal.se,The Local,Sweden,headlines,forbidden,https://www.thelocal.se/terms-of-use,2026-12-10,"The terms allow personal, non-commercial use only, which they define as viewing the site and printing pages, and forbid copying, reproducing or republishing any material",repository owner
 swissinfo.ch,Swissinfo,Switzerland,unreviewed,unknown,,,robots.txt (read 2026-12-10) prohibits using content to train or develop AI without written consent. Terms not read yet,
 dutchnews.nl,DutchNews,Netherlands,unreviewed,unknown,,,,
 brusselstimes.com,The Brussels Times,Belgium,unreviewed,unknown,,,,
-ansa.it,ANSA English,Italy,unreviewed,unknown,,,,
-english.elpais.com,El Pais English,Spain,unreviewed,unknown,,,,
+ansa.it,ANSA English,Italy,blocked,forbidden,https://www.ansa.it/sito/static/copyright_e_disclaimer_en.html,2026-12-10,"The terms prohibit any systematic or automated access for text and data scraping, mining or extraction through any robot, bot, spider or scraper, and any use of ANSA content to develop or train ML or AI",repository owner
+english.elpais.com,El Pais English,Spain,headlines,forbidden,https://english.elpais.com/info/terms-and-conditions/,2026-12-10,"EL PAIS expressly reserves reproduction and use of its works by machine-readable means under article 67.3 of Royal Decree-Law 24/2021, and any use of its content by AI",repository owner
 theportugalnews.com,The Portugal News,Portugal,unreviewed,unknown,,,,
 ekathimerini.com,Kathimerini,Greece,unreviewed,unknown,,,,
 notesfrompoland.com,Notes from Poland,Poland,unreviewed,unknown,,,,
@@ -116,11 +116,11 @@ hurriyetdailynews.com,Hurriyet Daily News,Turkey,unreviewed,unknown,,,,
 yle.fi,Yle News,Finland,unreviewed,unknown,,,,
 icelandreview.com,Iceland Review,Iceland,unreviewed,unknown,,,,
 aljazeera.com,Al Jazeera,Qatar,blocked,unknown,https://www.aljazeera.com/terms-and-conditions,2026-12-03,The terms restrict automated collection and reuse of the content,outside compliance reviews
-thenationalnews.com,The National,United Arab Emirates,unreviewed,unknown,,,,
-gulfnews.com,Gulf News,United Arab Emirates,unreviewed,unknown,,,,
+thenationalnews.com,The National,United Arab Emirates,headlines,forbidden,https://www.thenationalnews.com/terms-and-conditions/,2026-12-10,"The terms allow personal, non-commercial use only, and forbid copying, storing or distributing the material by electronic means without prior written consent",repository owner
+gulfnews.com,Gulf News,United Arab Emirates,headlines,forbidden,https://gulfnews.com/about-gulf-news/term-conditions,2026-12-10,"The terms allow non-commercial, personal use only, and forbid copying, reproducing or downloading the content, or creating derivative works, without prior written permission",repository owner
 khaleejtimes.com,Khaleej Times,United Arab Emirates,unreviewed,unknown,,,,
 arabnews.com,Arab News,Saudi Arabia,unreviewed,unknown,,,,
-timesofisrael.com,The Times of Israel,Israel,unreviewed,unknown,,,,
+timesofisrael.com,The Times of Israel,Israel,headlines,forbidden,https://www.timesofisrael.com/terms/,2026-12-10,"The terms forbid copying, reposting, electronically cataloguing or otherwise using the content without express written permission",repository owner
 haaretz.com,Haaretz,Israel,unreviewed,unknown,,,,
 jpost.com,The Jerusalem Post,Israel,unreviewed,unknown,,,,
 jordantimes.com,The Jordan Times,Jordan,unreviewed,unknown,,,,
@@ -128,12 +128,12 @@ lorientlejour.com,L'Orient Today,Lebanon,unreviewed,unknown,,,,
 middleeasteye.net,Middle East Eye,Middle East (regional),unreviewed,unknown,,,,
 tehrantimes.com,Tehran Times,Iran,unreviewed,unknown,,,,
 thehindu.com,The Hindu,India,unreviewed,unknown,,,,
-indianexpress.com,The Indian Express,India,unreviewed,unknown,,,,
+indianexpress.com,The Indian Express,India,blocked,forbidden,https://indianexpress.com/terms-and-conditions/,2026-12-10,"The terms forbid automated tools, bots, crawlers and scrapers that access, extract, download, store or index the content, building a database by systematic downloading, and using the content to train or develop AI or LLMs",repository owner
 hindustantimes.com,Hindustan Times,India,unreviewed,unknown,,,,
 timesofindia.indiatimes.com,The Times of India,India,unreviewed,unknown,,,,
 ndtv.com,NDTV,India,unreviewed,unknown,,,,
 scroll.in,Scroll,India,unreviewed,unknown,,,,
-dawn.com,Dawn,Pakistan,unreviewed,unknown,,,,
+dawn.com,Dawn,Pakistan,headlines,forbidden,https://www.dawn.com/terms/,2026-12-10,"The terms allow personal, non-commercial use only. Any other use of the content needs DAWN's prior written permission",repository owner
 tribune.com.pk,The Express Tribune,Pakistan,unreviewed,unknown,,,,
 thedailystar.net,The Daily Star,Bangladesh,unreviewed,unknown,,,,
 kathmandupost.com,The Kathmandu Post,Nepal,unreviewed,unknown,,,,
@@ -162,15 +162,15 @@ theage.com.au,The Age,Australia,headlines,forbidden,https://www.theage.com.au/ro
 rnz.co.nz,RNZ,New Zealand,unreviewed,unknown,,,,
 nzherald.co.nz,NZ Herald,New Zealand,headlines,forbidden,https://www.nzherald.co.nz/robots.txt,2026-12-10,"robots.txt: use for LLMs, machine learning or AI-related purposes is not permitted, and accessing the site means agreeing to this",repository owner
 stuff.co.nz,Stuff,New Zealand,unreviewed,unknown,,,,
-fijitimes.com.fj,The Fiji Times,Fiji,unreviewed,unknown,,,,
+fijitimes.com.fj,The Fiji Times,Fiji,blocked,unknown,https://www.fijitimes.com.fj/terms/,2026-12-10,"The terms forbid using any automated scripting tools or software, and storing the material in a retrieval system without prior written approval",repository owner
 postcourier.com.pg,Post-Courier,Papua New Guinea,unreviewed,unknown,,,,
 news.google.com,Google News,,blocked,unknown,https://policies.google.com/terms,2026-12-03,"Google News robots.txt disallows the /rss/ feeds, and Google's terms bar automated queries",outside compliance reviews
 bbci.co.uk,BBC feeds,United Kingdom,blocked,forbidden,https://www.bbc.co.uk/usingthebbc/terms/,2026-12-03,"BBC feeds fall under the same terms: scraping, building datasets, text and data mining and use with AI tools are forbidden",outside compliance reviews
 api.nytimes.com,NYT APIs,United States,api,forbidden,https://developer.nytimes.com/terms,2026-12-10,"Official APIs under the NYT API terms: metadata only, with daily call limits. Section 1(e) forbids commercial use, using the content to develop software or train an AI system, and giving cached data sets to anyone else",outside compliance reviews
-medium.com,Medium,,headlines,forbidden,https://policy.medium.com/medium-terms-of-service-9db0094a1e0f,2026-12-03,"The terms restrict scraping and text mining of stories, and medium.com/license.xml reserves AI uses",outside compliance reviews
+medium.com,Medium,,blocked,forbidden,https://policy.medium.com/medium-rules-30e5502c4eb4,2026-12-10,"Medium Rules: users may not use any software, script, robot, spider or other automatic means to access the services, including to scrape or copy content. Its robots.txt also names an RSL licence",repository owner
 threads.com,Threads,,blocked,unknown,https://www.facebook.com/legal/automated_data_collection_terms,2026-12-06,"robots.txt disallows every bot without its own rules and says automated collection needs Threads' express written permission, under Meta's Automated Data Collection Terms. AI crawlers are disallowed by name",repository owner
-threads.net,Threads (old address),,blocked,unknown,https://www.facebook.com/legal/automated_data_collection_terms,2026-12-06,"Forwards to threads.com and serves the same robots.txt",repository owner
-graph.threads.com,Threads API,,api,unknown,https://developers.facebook.com/terms,2026-12-06,"Official API under Meta's Platform Terms. Searching other people's posts needs Meta's approval of threads_keyword_search",repository owner
+threads.net,Threads (old address),,blocked,unknown,https://www.facebook.com/legal/automated_data_collection_terms,2026-12-06,Forwards to threads.com and serves the same robots.txt,repository owner
+graph.threads.com,Threads API,,api,unknown,https://developers.facebook.com/terms,2026-12-06,Official API under Meta's Platform Terms. Searching other people's posts needs Meta's approval of threads_keyword_search,repository owner
 graph.threads.net,Threads API (old address),,api,unknown,https://developers.facebook.com/terms,2026-12-06,"Official API under Meta's Platform Terms, at its old address",repository owner
 instagram.com,Instagram,,blocked,unknown,https://www.facebook.com/legal/automated_data_collection_terms,2026-12-06,"robots.txt disallows every bot without its own rules and says automated collection needs Instagram's express written permission, under Meta's Automated Data Collection Terms. AI crawlers are disallowed by name",repository owner
 x.com,X,,blocked,unknown,https://x.com/en/tos,2026-12-10,"robots.txt disallows every bot without its own rules. The terms say crawling or scraping the service in any form, for any purpose, without X's prior written consent is expressly prohibited",repository owner
@@ -179,3 +179,8 @@ linkedin.com,LinkedIn,,blocked,unknown,https://www.linkedin.com/robots.txt,2026-
 facebook.com,Facebook,,blocked,unknown,https://www.facebook.com/legal/automated_data_collection_terms,2026-12-10,"robots.txt disallows every bot without its own rules and says collecting data on Facebook by automated means is prohibited without express written permission, under Meta's Automated Data Collection Terms",repository owner
 graph.facebook.com,Meta Graph API,,api,unknown,https://developers.facebook.com/terms,2026-12-10,Official API under Meta's Platform Terms. The instagram source uses it for hashtag search and Business Discovery,repository owner
 tiktok.com,TikTok,,blocked,unknown,https://www.tiktok.com/legal/page/global/terms-of-service/en,2026-12-10,The terms forbid using automated scripts to collect information from the service,repository owner
+mstdn.social,mstdn.social (Mastodon server),,blocked,forbidden,https://mstdn.social/terms-of-service,2026-12-10,"The terms (effective 21 July 2025) forbid any automated system, including spiders, robots, scrapers or data mining tools, to access the server, and scraping it without prior written permission",repository owner
+mastodon.social,mastodon.social (Mastodon server),,allowed,unknown,https://mastodon.social/terms-of-service,2026-12-10,"The terms (effective 31 August 2026) and the server rules govern members and their content, and don't restrict reading public posts through the API. Its robots.txt blocks AI crawlers",repository owner
+mastodon.online,mastodon.online (Mastodon server),,allowed,unknown,https://mastodon.online/terms-of-service,2026-12-10,The same terms as mastodon.social (effective 31 August 2026). They don't restrict reading public posts through the API,repository owner
+fosstodon.org,fosstodon.org (Mastodon server),,allowed,unknown,https://fosstodon.org/about,2026-12-10,The server publishes no terms of service (its API lists none). Its rules cover members' conduct only,repository owner
+journa.host,journa.host (Mastodon server),,allowed,unknown,https://journa.host/about,2026-12-10,The server publishes no terms of service (its API lists none). Its rules cover members' conduct only. Its robots.txt says ai-train=no,repository owner

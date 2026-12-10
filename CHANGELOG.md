@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+Compliance fixes from two outside reviews, part 2 of 3.
+
+- I read the terms of the 17 publishers the second review named, and Medium's Rules, on 10 December. The terms register quotes each clause.
+  - Blocked, because their terms forbid scraping or other automated collection: the Washington Post, ProPublica, The Irish Times, The Indian Express, ANSA, Nyasa Times, The New Times (Rwanda), The Fiji Times and Medium. The review had put the first four of these, plus The New Times, among the publishers that need permission. Their terms go further and forbid automated collection itself, so they are blocked like the others.
+  - Headlines only, and kept out of the reading packet: Graphic Online, The Guardian Nigeria, The Local, El Pais English, The National, Gulf News, The Times of Israel and Dawn. MyJoyOnline stays headlines only and is now kept out of the packet too.
+- `blogs` reads WordPress.com tag feeds only, now that Medium is blocked.
+- robots.txt AI signals. The script reads `Content-Signal` (`ai-train=no`, `ai-input=no`, `use=reference`), `Content-Usage` (IETF aipref), `__usage_ai-training` groups, RSL licences (`License:` and now `X-RSL:`), and groups that block a Claude agent from the whole site. `ROBOTS_SIGNALS` holds what the files of the known outlets said on 10 December, and each run records what its own reads find in `robots_signals.json`. `access_report.md` lists those sites.
+- The reading packet leaves out, and counts, items from sites whose robots.txt says no to AI use, items from sites whose robots.txt blocks Claude by name (unless `digest --include-claude-blocked`), and Mastodon posts (unless `digest --include-mastodon`). It also names the outlets that ask for reference-only use. The report gives the counts by reason (`outputs/held_out.json`).
+- Mastodon: mstdn.social is blocked and leaves the default servers, since its terms forbid scrapers. Each server needs its own `mastodon:<server>` row in `sources.csv`, and `init --approve mastodon` approves the default servers together. Only posts with public visibility are kept. The default servers have rows in the terms register.
+- Approved hosts only: each source reads only the hosts approved for it in `sources.csv`. A redirect, a feed found on a home page or a child sitemap that leads to another host is refused and logged.
+- `--keep-raw` no longer saves the bodies of headlines-only sites, or any Mastodon response, since a page can hold posts by authors who opted out. The request log still records each body's SHA-256.
+- The self-test covers the new blocks and headlines-only sites, the robots.txt signals, the run's signal record, the reading packet's holds and switches, approved hosts, raw bodies, Mastodon visibility and per-server approvals.
+
 Compliance fixes from two outside reviews, part 1 of 3.
 
 - robots.txt: a site whose file has two groups for every bot (`User-agent: *`), one saying `Allow: /` and the other `Disallow: /`, is now closed. The standard merges the groups and lets `Allow` win the tie, so such files read as open. The script now asks each `*` group on its own as well, unless the file has a group for `titus-scraper`. The reviewers found this layout on nation.africa and monitor.co.ug (Cloudflare's group plus the site's own). Their live files no longer have the site's group, so both stay open for now.
