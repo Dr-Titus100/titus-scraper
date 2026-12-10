@@ -16,7 +16,7 @@ Platform rules change often. The limits below come from official pages as last r
 
 ## The terms register
 
-`references/terms_register.csv` has one row for each news outlet the script knows and each site on the blocked list: the terms page, the date the terms were read, the verdict (`allowed`, `headlines`, `blocked`, `api` or `unreviewed`), the clause behind it, whether the terms forbid AI use (`ai_use`), and who read them. `init` copies what the register says into each `site:` row of `sources.csv`. A test fails when an outlet has no row, when the register and `SITE_RULES` disagree, or when a review is more than a year old. To clear an outlet, read its terms, fill in its row, and add it to `SITE_RULES` too when the verdict is `blocked`, `headlines` or `api`. Most outlets are still `unreviewed`. Their `site:` rows can be approved only after you read their terms yourself.
+`references/terms_register.csv` has one row for each news outlet the script knows and each site on the blocked list: the terms page, the date the terms were read, the verdict (`allowed`, `headlines`, `blocked`, `api` or `unreviewed`), the clause behind it, whether the terms forbid AI use (`ai_use`), and who read them. `init` copies what the register says into each `site:` row of `sources.csv`. The register is the one policy file: the script builds its blocked list (`SITE_RULES`) from the rows whose verdict is `blocked`, `headlines` or `api`, with the reason in the `reason` column, so the two can't drift apart. The script checks every row when it starts. If one is wrong (an unknown verdict, a date not written YYYY-MM-DD or in the future, a missing clause, reviewer or reason), it refuses every request until the row is fixed. A test fails when an outlet has no row, when a blocked, headlines or API row has no reason, or when a review is more than a year old. To clear an outlet, read its terms and fill in its row. Most outlets are still `unreviewed`. Their `site:` rows can be approved only after you read their terms yourself.
 
 Items from outlets with `ai_use=forbidden` stay in the counts and out of the reading packet, the only file of collected text the AI assistant reads.
 
@@ -45,7 +45,7 @@ Restricted sources need one more column, `approval_ref`, and none of them is in 
 | `youtube-metrics` | the YouTube Developer Policies (section III.E, item 8) forbid new or derived metrics from API data, and section L allows more only for audited developers YouTube has approved. Without this row the models skip YouTube items | YouTube's approval |
 | `guardian` | the Guardian Open Platform terms (clause 6(g)) forbid text and data mining, and say to delete or re-request content at least every 24 hours. The script deletes Guardian items 24 hours after collection | the written licence from the Guardian that allows this study |
 
-The script also carries `SITE_RULES`, a fixed list checked before every request and every redirect, whatever `sources.csv` says:
+The register's blocked, headlines and API rows make up `SITE_RULES`, checked before every request and every redirect, whatever `sources.csv` says:
 
 | Site | Rule |
 |---|---|
@@ -65,9 +65,21 @@ The script also carries `SITE_RULES`, a fixed list checked before every request 
 | thetimes.co.uk | blocked: its robots.txt disallows every bot without its own rules |
 | x.com, twitter.com, linkedin.com, facebook.com, tiktok.com | blocked: their robots.txt or terms bar automated collection. The collectors for these platforms are closed too, and this stops a `--site`, `--feed` or `--sitemap` from reaching them. graph.facebook.com stays open for the `instagram` source |
 | ft.com, smh.com.au, theage.com.au, nzherald.co.nz | headlines only: their robots.txt bans any use of their content for machine learning or AI. The terms register marks them `ai_use=forbidden`, so their items stay out of the reading packet |
+| nation.africa, monitor.co.ug | headlines only: Nation Media Group's terms, which cover both sites, allow personal, non-commercial use only, and forbid building a database of all or part of its material without written approval |
 | chinadaily.com.cn | headlines only: its site says its content may not be republished or used in any form without written authorization. Also `ai_use=forbidden` |
 
-Each entry has its reason and the date it was added. Change one only after reading that site's current terms.
+Each row has its reason and the date its terms were read. Change one only after reading that site's current terms.
+
+## Approvals, expiry and provenance
+
+- **Dates.** `date_checked` and the optional `expires` column in `sources.csv` are written YYYY-MM-DD. `date_checked` can't be in the future. Without `expires`, an approval lasts 365 days after `date_checked`. An expired approval counts as no approval: read the terms again and update the date.
+- **Retention.** A `retention_rule` that names a period (`delete after 30 days`, `24 hours`, `6 months`) is enforced. Each item records its `expires_at`, the shortest of the study's retention, the source's rule, YouTube's 30 days and the Guardian's 24 hours, and every command that loads the posts deletes the expired ones first.
+- **Provenance.** Each item records the collector that read it (`source_adapter`), the `sources.csv` row that approved it (`permission_id`), its `expires_at`, the `publisher` (the outlet's domain, or the platform) and the `route` (official API, publisher feed, publisher sitemap or GDELT index).
+- **`policy-audit --data runs/blm`** lists every row of `sources.csv` without sending a request: whether it is approved and why not, when the approval ends, how many days its items may be kept, the hosts it may contact, what the policy file says, and when its robots.txt check was recorded. It writes `policy_audit.md`.
+- **`policy-refresh --data runs/blm`** reads the robots.txt of every site in `sources.csv` and every terms page it names again, through the usual checks and the request log. It records the date and a SHA-256 of each in `sources.csv` (`robots_checked`, `robots_sha256`, `terms_fetched`, `terms_sha256`) and lists in `policy_refresh.md` the terms pages that changed since the last refresh. It approves nothing. A changed page needs reading again. The hash covers the page's visible text, so a page that changes its menus or dates can show as changed when its terms didn't.
+- **Dated robots check.** `collect` warns when an approved site has no robots.txt check recorded in the last 30 days. It still reads each robots.txt live during the run.
+- **robots.txt comments.** Some sites write their rules as comments ("scraping is prohibited without permission"). A program can't follow those, so the script collects the comment lines that mention scraping, crawling, AI, mining, licences or permission, and shows them in `access_report.md`, `policy_audit.md` and `policy_refresh.md` for you to read.
+- **Reddit.** PRAW, the Reddit library, sends its calls through the script's own checks: the approved hosts, the blocked list, the per-host budget and the request log.
 
 robots.txt is read as RFC 9309 sets out (with the protego parser). A 404 or 410 answer means the site has no rules. Any other error (401, 403, 429, 451, a server error, more than 5 redirects or a network failure) means the site counts as closed for the run, because its rules can't be read. So does an HTML page served in place of robots.txt, such as a block or challenge page. Each redirect is checked against `SITE_RULES` and robots.txt before it is followed, up to 5 in a row. Each source also reads only the hosts approved for it in `sources.csv` (its API hosts, or its approved `site:`, `mastodon:` or `fulltext:` rows), so a redirect, a feed found on a home page or a child sitemap that leads to another host is refused and logged. `--keep-raw` never saves the bodies of headlines-only sites.
 
@@ -142,7 +154,7 @@ WordPress.com tag feeds (`wordpress.com/tag/<tag>/feed/`), built from each hasht
 
 ## Videos
 
-`videos` lists posts with a video. `transcribe --approved` reads the audio of direct video files and streams (Mastodon attachments, Bluesky videos, links to .mp4 files) with ffmpeg and transcribes it on the user's computer with faster-whisper, English only. It reads only from hosts with an approved `video:<domain>` row in `sources.csv` (add one with `init --video DOMAIN`). For a stream it checks every playlist and segment host first, and skips the video when any of them is not approved or robots.txt disallows it. YouTube videos are not transcribed, because YouTube's terms bar downloading them and its caption download needs the channel owner's permission.
+`videos` lists posts with a video. `transcribe --approved` reads the audio of direct video files and streams (Mastodon attachments, Bluesky videos, links to .mp4 files) and transcribes it on the user's computer with faster-whisper, English only. It reads only from hosts with an approved `video:<domain>` row in `sources.csv` (add one with `init --video DOMAIN`). The script downloads each video itself, through the same checks and request log as every other request, so the approved hosts, the blocked list, robots.txt and the per-host budget apply to every playlist and segment. ffmpeg then reads only the local copy (`-protocol_whitelist file`) and never sends a request of its own. For a stream the script takes the audio-only rendition when there is one, or else the lowest-bandwidth variant, and only the segments that cover `--max-minutes`. It skips encrypted and byte-range streams, streams with more than 600 segments or more than 8 nested playlists, and downloads over 300 MB. The download is deleted once the audio is written. YouTube videos are not transcribed, because YouTube's terms bar downloading them and its caption download needs the channel owner's permission.
 
 ## Keys: how to add them
 

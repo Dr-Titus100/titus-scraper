@@ -41,6 +41,9 @@ When a source needs a key or login that isn't set, the run skips it and carries 
 - `export`, which writes the only folder meant to be shared: the report and aggregate tables with small counts hidden
 - An ethics review recorded at setup (`init --ethics`), and a retention period that every command enforces
 - A terms register for the news outlets, and checks for machine-readable opt-outs (TDMRep, RSL licences, `noai` and `noindex`)
+- One policy file: the terms register also holds the blocked list, so the two can't disagree
+- `policy-audit`, which lists every source's approval, expiry, retention and hosts without sending a request, and `policy-refresh`, which reads robots.txt and the terms pages again and records their dates and hashes
+- Provenance on each item (the collector, the approval behind it, when it expires, the publisher and the route), and approvals that expire after a year
 
 ## Install
 
@@ -192,7 +195,7 @@ Set these as environment variables for the sources you use: `BSKY_HANDLE` and `B
 
 ## Using it responsibly
 
-Read [references/ethics.md](skills/titus-scraper/references/ethics.md) before publishing. In short: lead with aggregates, name and quote public figures and organisations but not ordinary users, never publish the raw dataset, honour deletion requests with `purge`, run `recheck` before publishing, share only the `public/` folder that `export` writes, and follow each source's terms. YouTube items are deleted automatically 30 days after collection, and Guardian items after 24 hours. Platform rules change often, so check each source's terms before each study and record the check in `sources.csv`.
+Read [references/ethics.md](skills/titus-scraper/references/ethics.md) before publishing. In short: lead with aggregates, name and quote public figures and organisations but not ordinary users, never publish the raw dataset, honour deletion requests with `purge`, run `recheck` before publishing, share only the `public/` folder that `export` writes, and follow each source's terms. YouTube items are deleted automatically 30 days after collection, and Guardian items after 24 hours. Display names of social accounts aren't stored by default, and `report` stops when the blog post names an account that isn't recorded as a public figure. Platform rules change often, so check each source's terms before each study and record the check in `sources.csv`.
 
 ## Repository layout
 
