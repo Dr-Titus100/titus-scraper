@@ -303,9 +303,10 @@ SITE_RULES = {
     "nytimes.com": ("block", "NYT's terms bar collecting its pages and feeds by automated means. Use the NYT APIs instead", "2026-12-10"),
     "api.nytimes.com": ("api", "NYT's official APIs, used under the NYT API terms, which forbid using the content to develop software or train AI", "2026-12-10"),
     "theguardian.com": ("block", "The Guardian's terms restrict text and data mining of its site and feeds", "2026-12-03"),
-    "medium.com": ("headlines", "Medium's terms restrict scraping and text mining of stories", "2026-12-03"),
+    "medium.com": ("block", "Medium's Rules forbid using any software, script, robot, spider or crawler to access the service, "
+                   "including to scrape or copy its content", "2026-12-10"),
     "ghanaweb.com": ("headlines", "GhanaWeb's terms restrict copying its content", "2026-12-03"),
-    "myjoyonline.com": ("headlines", "MyJoyOnline's terms forbid reproducing or copying its content", "2026-12-03"),
+    "myjoyonline.com": ("headlines", "MyJoyOnline's terms forbid reproducing, duplicating or copying its material", "2026-12-10"),
     "threads.com": ("block", "Threads' robots.txt disallows every other bot, and Meta's Automated Data Collection Terms bar automated "
                     "collection without Meta's written permission. Use the Threads API instead", "2026-12-06"),
     "threads.net": ("block", "Threads' old address, which forwards to threads.com and carries the same robots.txt", "2026-12-06"),
@@ -337,9 +338,44 @@ SITE_RULES = {
                      "needs Facebook's express written permission", "2026-12-10"),
     "graph.facebook.com": ("api", "Meta's Graph API, which the instagram source uses under Meta's Platform Terms", "2026-12-10"),
     "tiktok.com": ("block", "TikTok's terms bar automated scripts that collect information from the service", "2026-12-10"),
+    "ansa.it": ("block", "ANSA's terms prohibit any systematic or automated scraping or extraction of its content, and any use "
+                "of it for machine learning or AI", "2026-12-10"),
+    "nyasatimes.com": ("block", "Nyasa Times' terms forbid using any automated means, such as robots, scripts or spiders, to "
+                       "access, monitor, scrape or copy any part of its network", "2026-12-10"),
+    "indianexpress.com": ("block", "The Indian Express' terms forbid automated tools, bots, crawlers and scrapers that access or "
+                          "extract its content, and any use of it for AI", "2026-12-10"),
+    "fijitimes.com.fj": ("block", "The Fiji Times' terms forbid automated scripting tools, and storing its material in a "
+                         "retrieval system without written approval", "2026-12-10"),
+    "irishtimes.com": ("block", "The Irish Times' terms forbid scraping, automatically summarising or aggregating its content "
+                       "without a licence or written permission", "2026-12-10"),
+    "washingtonpost.com": ("block", "The Washington Post's terms forbid any automated means of collecting or scraping "
+                           "information from its services, except for public search engines, and any AI use", "2026-12-10"),
+    "propublica.org": ("block", "ProPublica's terms forbid robots, scrapers and other automated means of collecting its "
+                       "content, except search engines and personal RSS readers, and any AI training", "2026-12-10"),
+    "newtimes.co.rw": ("block", "The New Times' terms forbid downloading its content in a systematic or regular way to build "
+                       "a database", "2026-12-10"),
+    "graphic.com.gh": ("headlines", "Graphic Online's terms allow personal, non-commercial use only, and forbid storing "
+                       "electronic copies without permission", "2026-12-10"),
+    "guardian.ng": ("headlines", "The Guardian Nigeria's terms allow personal use only, and forbid reproducing its content "
+                    "without written consent", "2026-12-10"),
+    "thelocal.se": ("headlines", "The Local's terms allow personal, non-commercial use only, and forbid copying or "
+                    "republishing its material", "2026-12-10"),
+    "english.elpais.com": ("headlines", "El Pais reserves text and data mining of its content under Spanish law, and any "
+                           "use of it by AI", "2026-12-10"),
+    "thenationalnews.com": ("headlines", "The National's terms allow personal, non-commercial use only, and forbid copying "
+                            "or storing its material without written consent", "2026-12-10"),
+    "gulfnews.com": ("headlines", "Gulf News' terms allow personal use only, and forbid copying or downloading its content "
+                     "without written permission", "2026-12-10"),
+    "timesofisrael.com": ("headlines", "The Times of Israel's terms forbid copying or electronically cataloguing its content "
+                          "without written permission", "2026-12-10"),
+    "dawn.com": ("headlines", "Dawn's terms allow personal, non-commercial use only. Any other use needs its written "
+                 "permission", "2026-12-10"),
+    "mstdn.social": ("block", "mstdn.social's terms forbid scrapers, data mining and any other automated system that reads "
+                     "the server, and scraping it without written permission", "2026-12-10"),
 }
 SUMMARY_WORDS = 50          # most words kept from a feed item of a headlines-only site
 ROBOTS_SOURCES = {"feeds", "sitemaps", "news", "blogs", "fetch-text", "transcribe"}   # sources that read websites, not APIs
+NO_RAW_SOURCES = {"mastodon"}     # never keep raw bodies: a page can hold posts by authors who opted out
 REDIRECTS = (301, 302, 303, 307, 308)
 MAX_REDIRECTS = 5
 
@@ -489,13 +525,18 @@ class Http:
     - counts calls against the daily limits sources state (DAILY_LIMITS) and stops at them
     - never calls a private, loopback or link-local address
     - sends an honest User-Agent (see TITUS_SCRAPER_CONTACT)
+    - when given the hosts approved for the source (bind), refuses every other host: a redirect, a feed
+      found on a home page or a child sitemap that leads off the approved sites is not followed
     - refuses every request to a blocked site (SITE_RULES), and for sources that read websites
-      (ROBOTS_SOURCES) every URL that robots.txt disallows. Both checks run again on each redirect,
+      (ROBOTS_SOURCES) every URL that robots.txt disallows. These checks run again on each redirect,
       and it follows at most 5 redirects. A refusal raises Blocked and is logged
+    - for sources that read websites, records what each site's robots.txt says about AI use in
+      robots_signals.json in the run folder, so the reading packet can leave those sites out
     - when bound to a run folder, writes one line per request to requests.jsonl: time, source, URL
       with secrets removed, status, bytes, SHA-256, rate-limit headers, attempt and records returned.
       Response bodies are kept (gzipped, unchanged, in raw_responses/<source>/) only when keep_raw
-      is on, which collect --keep-raw does. The SHA-256 in the log still identifies each body.
+      is on, which collect --keep-raw does, and never for a headlines-only site or for Mastodon, whose
+      pages can hold posts by authors who opted out. The SHA-256 in the log still identifies each body.
     Tests replace `transport` with a function that returns canned responses.
     """
 
@@ -508,6 +549,8 @@ class Http:
         self.source = ""
         self.n = 0
         self.keep_raw = False
+        self.allowed: list | None = None        # hosts approved for the current source. None: no host limit
+        self._signalled: set = set()
         self.site_budget = SITE_BUDGET
         self.sent: Counter = Counter()          # requests per host in this run
         self.cooldown: dict = {}                # host -> monotonic time before which nobody may call it
@@ -515,8 +558,27 @@ class Http:
         self._local = threading.local()
         self._lock = threading.Lock()
 
-    def bind(self, run_dir, source: str):
+    def bind(self, run_dir, source: str, allowed=None):
+        """Points the log at a run folder and a source. allowed lists the hosts approved for the source in
+        sources.csv (a domain covers its subdomains). Every other host is refused."""
         self.run_dir, self.source = (Path(run_dir) if run_dir else None), source
+        self.allowed = [h.lower().removeprefix("www.") for h in allowed] if allowed is not None else None
+
+    def _note_signals(self, url: str):
+        """Records once per run what the site's robots.txt says about AI use, in robots_signals.json."""
+        host = urllib.parse.urlsplit(url).netloc.lower().removeprefix("www.")
+        if self.run_dir is None or (self.run_dir, host) in self._signalled:
+            return
+        self._signalled.add((self.run_dir, host))
+        sig = ROBOTS.signals(url)
+        if not (sig.get("ai") or sig.get("claude") or sig.get("reference")):
+            return
+        f = self.run_dir / SIGNALS_FILE
+        with self._lock:
+            known = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+            known[host] = {"ai": sig["ai"], "claude": sig["claude"], "reference": sig["reference"],
+                           "checked": datetime.now(timezone.utc).isoformat(), "source": self.source}
+            f.write_text(json.dumps(known, indent=1), encoding="utf-8")
 
     def _wait(self, host):
         """Reserves the next free slot for this host under a lock, so threads never call one host faster
@@ -577,6 +639,9 @@ class Http:
                 why, kind = f"{host} is a private or local address ({self._private[host]}). The skill reads public sites only", "private"
             elif self.sent[host] >= self.site_budget:
                 why, kind = f"the budget of {self.site_budget} requests to {host} in one run is spent", "budget"
+            elif self.allowed is not None and not _domain_in(domain_of(url), self.allowed):
+                why, kind = (f"{domain_of(url)} is not among the hosts approved for {self.source or 'this source'} in "
+                             "sources.csv"), "unapproved"
         if why:
             self._log({"time": datetime.now(timezone.utc).isoformat(), "source": self.source, "method": "-",
                        "url": redact(url), "status": "refused", "why": why})
@@ -590,6 +655,7 @@ class Http:
             else:
                 if delay:
                     self.host_interval[host] = max(self.host_interval.get(host, self.min_interval), delay)
+                self._note_signals(url)
                 tdm = TDM.reserved(url)
                 if tdm:
                     why, kind = f"{host} {tdm}", "tdm"
@@ -606,7 +672,8 @@ class Http:
         hdrs = {"User-Agent": user_agent(), **(headers or {})}
         for hop in range(MAX_REDIRECTS + 1):
             self._guard(url)
-            status, rh, body = self._attempts(method, url, hdrs, json_body, tries, records, keep_raw and self.keep_raw, hop)
+            raw = keep_raw and self.keep_raw and self.source not in NO_RAW_SOURCES and (site_rule(url) or ("", ""))[1] != "headlines"
+            status, rh, body = self._attempts(method, url, hdrs, json_body, tries, records, raw, hop)
             if (status not in REDIRECTS and self.source in ROBOTS_SOURCES and str(rh.get("tdm-reservation", "")).strip() == "1"
                     and urllib.parse.urlsplit(url).path not in ("/robots.txt", TDM_PATH)):
                 why = f"{urllib.parse.urlsplit(url).netloc} reserves text and data mining rights for this page (tdm-reservation header)"
@@ -1290,8 +1357,8 @@ OUTLET_FEEDS = {
 }
 
 class Feeds(Collector):
-    """RSS and Atom feeds that sites publish for machines to read: personal blogs, Medium authors,
-    publications and tags, Substack, WordPress, Ghost, and news section feeds.
+    """RSS and Atom feeds that sites publish for machines to read: personal blogs, Substack, WordPress, Ghost,
+    and news section feeds. Medium's feeds are blocked (SITE_RULES).
       --feed URL or label=URL   any feed
       --outlet NAME             an outlet's own feed (OUTLET_FEEDS)
     Each feed's site needs a site:<domain> row approved in sources.csv, and robots.txt is checked for
@@ -1356,9 +1423,11 @@ class Mastodon(Collector):
     timelines; those are skipped and named in the log. Boosts on hashtag timelines are skipped (the
     original is collected on its own). For an account, boosts are kept as kind 'repost'.
     Authors who opt out are skipped and counted: an account marked noindex or indexable false, or one
-    whose bio, profile fields or post carries #nobot, #noindex, #nosearch or #noarchive."""
+    whose bio, profile fields or post carries #nobot, #noindex, #nosearch or #noarchive. Only posts
+    with public visibility are kept. Each server needs its own mastodon:<server> row approved in
+    sources.csv. mstdn.social is blocked: its terms forbid scrapers and automated access."""
     platform, needs = "mastodon", ()
-    SERVERS = ["mastodon.social", "mastodon.online", "mstdn.social", "fosstodon.org", "journa.host"]
+    SERVERS = ["mastodon.social", "mastodon.online", "fosstodon.org", "journa.host"]
     OPT_OUT_TAGS = ("nobot", "noindex", "nosearch", "noarchive")
 
     def __init__(self, servers=None):
@@ -1367,7 +1436,11 @@ class Mastodon(Collector):
 
     @classmethod
     def opt_out(cls, st: dict) -> str:
-        """Why this status's author has opted out of collection, or ''."""
+        """Why this status's author has opted out of collection, or ''. A post that isn't public (unlisted,
+        followers only or direct) counts here too, so it is skipped."""
+        vis = str((st or {}).get("visibility") or "public").lower()
+        if vis != "public":
+            return f"visibility {vis}"
         acct = (st or {}).get("account") or {}
         if acct.get("noindex") is True:
             return "noindex"
@@ -1492,20 +1565,21 @@ def _domain_in(domain: str, domains) -> str | None:
 
 class RobotsCache:
     """robots.txt per site, read as RFC 9309 sets out, with protego: wildcards (* and $), the longest
-    matching rule wins, and Allow wins a tie. A 404 or another 4xx answer means the site has no rules. A
-    401, 403 or 429 answer, a 5xx answer, a network failure or a refused redirect means the whole site is
-    off limits until robots.txt can be read (fail closed). Up to 5 redirects are followed, each one
-    checked. Rules are kept for at most 24 hours."""
+    matching rule wins, and Allow wins a tie. A 404 or 410 answer means the site has no rules. Any other
+    error, a network failure, a refused redirect or an HTML page in place of the file means the whole site
+    is off limits until robots.txt can be read (fail closed). Up to 5 redirects are followed, each one
+    checked. Rules are kept for at most 24 hours. It also keeps what each file says about AI use
+    (robots_signals)."""
     TTL = 24 * 3600
 
     def __init__(self):
         self.cache: dict = {}
-        self.licenses: dict = {}
+        self.signal: dict = {}
         self.strict: dict = {}
 
     def clear(self):
         self.cache.clear()
-        self.licenses.clear()
+        self.signal.clear()
         self.strict.clear()
 
     def rules(self, url: str):
@@ -1527,7 +1601,7 @@ class RobotsCache:
                 rules = "deny"
             else:
                 rules = Protego.parse(text)
-                self.licenses[base] = re.findall(r"(?im)^[ \t]*license[ \t]*:[ \t]*(\S+)", text)
+                self.signal[base] = robots_signals(text)
                 groups = wildcard_groups(text)
                 own = re.search(r"(?im)^[ \t]*user-agent[ \t]*:[ \t]*" + re.escape(ROBOTS_AGENT) + r"\b", text)
                 self.strict[base] = [Protego.parse(g) for g in groups] if len(groups) > 1 and not own else []
@@ -1535,11 +1609,15 @@ class RobotsCache:
         return rules
 
     def license(self, url: str) -> list[str]:
-        """The licences a site names in robots.txt with RSL License: lines. A site that names one says how its
-        content may be used, and expects users to take that licence first."""
+        """The licences a site names in robots.txt with RSL License: or X-RSL: lines. A site that names one says
+        how its content may be used, and expects users to take that licence first."""
+        return self.signals(url).get("licences", [])
+
+    def signals(self, url: str) -> dict:
+        """What the site's robots.txt says about AI use (robots_signals), or {} when it has no file."""
         self.rules(url)
         parts = urllib.parse.urlsplit(url)
-        return self.licenses.get(f"{parts.scheme}://{parts.netloc}", [])
+        return self.signal.get(f"{parts.scheme}://{parts.netloc}", {})
 
     def check(self, url: str) -> tuple[bool, float]:
         """(allowed, crawl delay in seconds) for this URL and the titus-scraper user agent."""
@@ -1557,19 +1635,11 @@ class RobotsCache:
         return [] if isinstance(rules, str) else list(rules.sitemaps)
 
 
-def wildcard_groups(text: str) -> list[str]:
-    """Each group of a robots.txt file addressed to every bot (User-agent: *), as robots.txt text of its own.
-    RFC 9309 merges such groups, and a tie between Allow and Disallow goes to Allow, so a file with one
-    group saying Allow: / and another saying Disallow: / reads as open. RobotsCache.check asks each group
-    on its own as well, and a URL any of them disallows is refused. That is more cautious than the
-    standard, on purpose: such files come from a CDN adding its own group to the site's."""
+def robots_groups(text: str) -> list:
+    """The groups of a robots.txt file as (user agents, [(key, value), ...]), with keys and agents in lower
+    case. Sitemap lines belong to no group and are left out."""
     groups, agents, lines, in_rules = [], [], [], False
-
-    def close():
-        if "*" in agents:
-            groups.append("User-agent: *\n" + "".join(f"{x}\n" for x in lines))
-
-    for raw in text.splitlines():
+    for raw in (text or "").splitlines():
         line = raw.split("#", 1)[0].strip()
         if ":" not in line:
             continue
@@ -1577,14 +1647,186 @@ def wildcard_groups(text: str) -> list[str]:
         key = key.lower()
         if key == "user-agent":
             if in_rules:
-                close()
+                groups.append((agents, lines))
                 agents, lines, in_rules = [], [], False
             agents.append(val.lower())
         elif key != "sitemap" and agents:
             in_rules = True
-            lines.append(f"{key}: {val}")
-    close()
+            lines.append((key, val))
+    if agents:
+        groups.append((agents, lines))
     return groups
+
+
+def wildcard_groups(text: str) -> list[str]:
+    """Each group of a robots.txt file addressed to every bot (User-agent: *), as robots.txt text of its own.
+    RFC 9309 merges such groups, and a tie between Allow and Disallow goes to Allow, so a file with one
+    group saying Allow: / and another saying Disallow: / reads as open. RobotsCache.check asks each group
+    on its own as well, and a URL any of them disallows is refused. That is more cautious than the
+    standard, on purpose: such files come from a CDN adding its own group to the site's."""
+    return ["User-agent: *\n" + "".join(f"{k}: {v}\n" for k, v in lines) for agents, lines in robots_groups(text) if "*" in agents]
+
+
+CLAUDE_AGENTS = ("claudebot", "claude-user", "claude-searchbot", "claude-web", "anthropic-ai")
+
+
+def robots_signals(text: str) -> dict:
+    """What a robots.txt file says about AI use, beyond what it lets a crawler fetch:
+    - ai: the lines that say no to AI use. Content-Signal with ai-train=no or ai-input=no, Content-Usage
+      (the IETF aipref vocabulary) with train-ai=n, train-genai=n or ai=n, a __usage_ai-training group that
+      disallows the whole site, and RSL licences (License: or X-RSL: lines), which ask for a licence first
+    - claude: the Claude user agents (ClaudeBot, Claude-User, Claude-SearchBot, Claude-Web, anthropic-ai)
+      that a group disallows from the whole site. Those groups don't apply to titus-scraper, but they say
+      the publisher doesn't want Claude reading its pages
+    - reference: True when a Content-Signal line says use=reference, so quotes must stay short and linked
+    - licences: the RSL licence addresses"""
+    ai, claude, reference = [], [], False
+    for m in re.finditer(r"(?im)^[ \t]*content-signal[ \t]*:[ \t]*([^#\r\n]*)", text or ""):
+        vals = {k.strip().lower(): v.strip().lower() for k, _, v in (p.partition("=") for p in m.group(1).split(","))}
+        no = [k for k in ("ai-train", "ai-input") if vals.get(k) in ("no", "n")]
+        if no:
+            ai.append("Content-Signal " + ", ".join(f"{k}=no" for k in no))
+        reference = reference or vals.get("use") == "reference"
+    for m in re.finditer(r"(?im)^[ \t]*content-usage[ \t]*:[ \t]*([^#\r\n]*)", text or ""):
+        no = re.findall(r"\b(train-genai|train-ai|ai)\s*=\s*n\b", m.group(1).lower())
+        if no:
+            ai.append("Content-Usage " + ", ".join(f"{k}=n" for k in dict.fromkeys(no)))
+    licences = re.findall(r"(?im)^[ \t]*(?:license|x-rsl)[ \t]*:[ \t]*(\S+)", text or "")
+    if licences:
+        ai.append("RSL licence " + licences[0])
+    for agents, lines in robots_groups(text):
+        whole = any(k == "disallow" and v == "/" for k, v in lines) and not any(k == "allow" and v in ("/", "/*") for k, v in lines)
+        if whole and "__usage_ai-training" in agents:
+            ai.append("__usage_ai-training: Disallow: /")
+        if whole:
+            claude += [a for a in agents if a in CLAUDE_AGENTS]
+    return {"ai": list(dict.fromkeys(ai)), "claude": sorted(set(claude)), "reference": reference,
+            "licences": list(dict.fromkeys(licences))}
+
+
+# What each known outlet's and Mastodon server's robots.txt said about AI use when it was last read
+# (robots_signals): the lines that say no to AI use, the Claude user agents it blocks from the whole site,
+# whether it asks for reference-only use, and the date of the read. Items from these sites stay out of
+# what Claude reads (hold_reason). A run adds what its own reads find (robots_signals.json in the run
+# folder). Read the files again when you update this table.
+ROBOTS_SIGNALS = {
+    "3news.com": ("Content-Signal ai-train=no", "anthropic-ai claude-web claudebot", True, "2026-12-10"),
+    "abc.net.au": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
+    "abcnews.go.com": ("", "anthropic-ai", False, "2026-12-10"),
+    "aljazeera.com": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
+    "ansa.it": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
+    "apnews.com": ("", "anthropic-ai claude-searchbot claude-user claude-web claudebot", False, "2026-12-10"),
+    "bbc.co.uk": ("", "anthropic-ai claude-searchbot claude-web claudebot", False, "2026-12-10"),
+    "bbc.com": ("", "anthropic-ai claude-searchbot claude-web claudebot", False, "2026-12-10"),
+    "cnn.com": ("", "anthropic-ai claude-searchbot claude-user claude-web claudebot", False, "2026-12-10"),
+    "ctvnews.ca": ("", "anthropic-ai claude-web", False, "2026-12-10"),
+    "dailytrust.com": ("Content-Signal ai-train=no", "anthropic-ai claude-web claudebot", True, "2026-12-10"),
+    "dawn.com": ("__usage_ai-training: Disallow: /", "anthropic-ai claudebot", False, "2026-12-10"),
+    "dw.com": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
+    "economist.com": ("", "anthropic-ai claude-searchbot claude-user claude-web claudebot", False, "2026-12-10"),
+    "ekathimerini.com": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
+    "english.ahram.org.eg": ("Content-Signal ai-train=no", "anthropic-ai claude-web claudebot", True, "2026-12-10"),
+    "english.elpais.com": ("", "claude-searchbot claude-user claudebot", False, "2026-12-10"),
+    "foxnews.com": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
+    "france24.com": ("", "anthropic-ai claude-searchbot claude-user claude-web claudebot", False, "2026-12-10"),
+    "ft.com": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
+    "guardian.ng": ("", "anthropic-ai claudebot", False, "2026-12-10"),
+    "hongkongfp.com": ("__usage_ai-training: Disallow: /", "claude-searchbot claude-user claudebot", False, "2026-12-10"),
+    "indianexpress.com": ("", "anthropic-ai claude-searchbot claude-user claude-web claudebot", False, "2026-12-10"),
+    "iol.co.za": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
+    "journa.host": ("Content-Signal ai-train=no", "anthropic-ai claude-web claudebot", True, "2026-12-10"),
+    "khaleejtimes.com": ("", "anthropic-ai claudebot", False, "2026-12-10"),
+    "latimes.com": ("", "claudebot", False, "2026-12-10"),
+    "libyaobserver.ly": ("Content-Signal ai-train=no", "anthropic-ai claude-web claudebot", True, "2026-12-10"),
+    "mastodon.online": ("", "anthropic-ai claudebot", False, "2026-12-10"),
+    "mastodon.social": ("", "anthropic-ai claudebot", False, "2026-12-10"),
+    "monitor.co.ug": ("Content-Signal ai-train=no", "anthropic-ai claude-user claude-web claudebot", True, "2026-12-10"),
+    "motherjones.com": ("", "anthropic-ai claudebot", False, "2026-12-10"),
+    "mstdn.social": ("", "anthropic-ai claudebot", False, "2026-12-10"),
+    "myjoyonline.com": ("", "claudebot", False, "2026-12-10"),
+    "nation.africa": ("Content-Signal ai-train=no", "anthropic-ai claude-user claude-web claudebot", True, "2026-12-10"),
+    "nationalpost.com": ("RSL licence https://common-assets.gprod.postmedia.digital/assets/postmedia-network-license.xml and __usage_ai-training: Disallow: /", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
+    "nationalreview.com": ("Content-Signal ai-train=no", "anthropic-ai claude-web claudebot", True, "2026-12-10"),
+    "nbcnews.com": ("", "anthropic-ai claude-searchbot claude-user claude-web claudebot", False, "2026-12-10"),
+    "news24.com": ("", "anthropic-ai claude-searchbot claude-user claude-web claudebot", False, "2026-12-10"),
+    "newsweek.com": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
+    "nypost.com": ("", "anthropic-ai claude-searchbot claude-user claude-web claudebot", False, "2026-12-10"),
+    "nytimes.com": ("", "anthropic-ai claude-searchbot claude-user claude-web claudebot", False, "2026-12-10"),
+    "nzherald.co.nz": ("", "anthropic-ai claude-searchbot claude-user claude-web claudebot", False, "2026-12-10"),
+    "politico.eu": ("", "anthropic-ai claude-searchbot claude-user claude-web claudebot", False, "2026-12-10"),
+    "rappler.com": ("", "anthropic-ai claude-searchbot claude-user claude-web claudebot", False, "2026-12-10"),
+    "rfi.fr": ("", "anthropic-ai claude-searchbot claude-user claude-web claudebot", False, "2026-12-10"),
+    "rnz.co.nz": ("", "anthropic-ai claude-searchbot claude-web claudebot", False, "2026-12-10"),
+    "rte.ie": ("__usage_ai-training: Disallow: /", "claudebot", False, "2026-12-10"),
+    "smh.com.au": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
+    "stabroeknews.com": ("Content-Signal ai-train=no", "anthropic-ai claude-web claudebot", True, "2026-12-10"),
+    "stuff.co.nz": ("__usage_ai-training: Disallow: /", "claudebot", False, "2026-12-10"),
+    "swissinfo.ch": ("", "claudebot", False, "2026-12-10"),
+    "taipeitimes.com": ("", "anthropic-ai claudebot", False, "2026-12-10"),
+    "telegraph.co.uk": ("", "anthropic-ai claude-searchbot claude-user claude-web claudebot", False, "2026-12-10"),
+    "theafricareport.com": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
+    "theage.com.au": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
+    "theatlantic.com": ("Content-Signal ai-train=no, ai-input=no", "anthropic-ai claude-searchbot claude-user claude-web claudebot", False, "2026-12-10"),
+    "thecable.ng": ("Content-Signal ai-train=no", "anthropic-ai claude-web claudebot", True, "2026-12-10"),
+    "theglobeandmail.com": ("", "anthropic-ai claude-searchbot claude-user claude-web claudebot", False, "2026-12-10"),
+    "thegrio.com": ("", "claudebot", False, "2026-12-10"),
+    "theguardian.com": ("RSL licence https://theguardian.com/license.xml", "anthropic-ai claude-searchbot claude-user claudebot", False, "2026-12-10"),
+    "thehill.com": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
+    "thehindu.com": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
+    "thelocal.se": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
+    "themoscowtimes.com": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
+    "timeslive.co.za": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
+    "usatoday.com": ("", "anthropic-ai claude-searchbot claude-user claude-web claudebot", False, "2026-12-10"),
+    "vox.com": ("", "anthropic-ai claude-searchbot claude-user claude-web claudebot", False, "2026-12-10"),
+    "washingtonpost.com": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
+    "yle.fi": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
+    # Read from the outside audit of 6 December 2026: these files refused the read of 10 December
+    "cbc.ca": ("", "anthropic-ai claude-web", False, "2026-12-06"),
+    "haaretz.com": ("", "anthropic-ai claude-searchbot claude-user claudebot", False, "2026-12-06"),
+    "news.sky.com": ("", "anthropic-ai claudebot", False, "2026-12-06"),
+    "npr.org": ("", "anthropic-ai claude-searchbot claude-user claudebot", False, "2026-12-06"),
+    "politico.com": ("", "anthropic-ai claude-searchbot claude-user claudebot", False, "2026-12-06"),
+}
+
+
+def outlet_signals(domain: str, data=None) -> dict:
+    """The AI signals known for a domain: those in ROBOTS_SIGNALS, merged with those this run's robots.txt
+    reads recorded (robots_signals.json in the run folder). {} when there are none."""
+    domain = (domain or "").lower().removeprefix("www.")
+    out = {"ai": [], "claude": [], "reference": False}
+    hit = _domain_in(domain, ROBOTS_SIGNALS) if domain else None
+    if hit:
+        ai, claude, ref, _ = ROBOTS_SIGNALS[hit]
+        out["ai"] += [ai] if ai else []
+        out["claude"] += claude.split() if claude else []
+        out["reference"] = ref
+    run = _run_signals(data)
+    hit = _domain_in(domain, run) if domain and run else None
+    if hit:
+        out["ai"] += run[hit].get("ai", [])
+        out["claude"] += run[hit].get("claude", [])
+        out["reference"] = out["reference"] or bool(run[hit].get("reference"))
+    out["ai"], out["claude"] = list(dict.fromkeys(out["ai"])), sorted(set(out["claude"]))
+    return out if (out["ai"] or out["claude"] or out["reference"]) else {}
+
+
+SIGNALS_FILE = "robots_signals.json"
+_RUN_SIGNALS: dict = {}
+
+
+def _run_signals(data) -> dict:
+    if not data:
+        return {}
+    f = Path(data) / SIGNALS_FILE
+    if not f.exists():
+        return {}
+    key = (str(f), f.stat().st_mtime)
+    if key not in _RUN_SIGNALS:
+        try:
+            _RUN_SIGNALS[key] = json.loads(f.read_text(encoding="utf-8"))
+        except ValueError:
+            _RUN_SIGNALS[key] = {}
+    return _RUN_SIGNALS[key]
 
 
 ROBOTS = RobotsCache()
@@ -1691,16 +1933,47 @@ def terms_entry(domain: str) -> dict | None:
     return terms_register()[hit] if hit else None
 
 
-def ai_barred_mask(df: pd.DataFrame) -> pd.Series:
-    """True for items from outlets whose terms forbid AI use (ai_use=forbidden in the terms register). They
-    stay in the counts, and out of everything Claude reads."""
+HOLD_KINDS = ("terms", "robots", "claude", "mastodon")
+HOLD_TEXT = {"terms": "its terms forbid AI use", "robots": "its robots.txt says no to AI use",
+             "claude": "its robots.txt blocks Claude by name", "mastodon": "Mastodon servers ask that posts not be used for AI"}
+
+
+def hold_reason(domain: str, platform: str = "", data=None, include=()) -> str:
+    """Why an item stays out of what Claude reads, as one of HOLD_KINDS, or '' when it may be read.
+    - terms: the terms register says ai_use=forbidden
+    - robots: robots.txt says no to AI use (Content-Signal, Content-Usage, __usage_ai-training or an RSL licence)
+    - claude: robots.txt blocks a Claude user agent from the whole site. digest --include-claude-blocked reads them
+    - mastodon: every Mastodon post. Several servers say in robots.txt that posts are not for AI. digest
+      --include-mastodon reads them
+    The first two always apply. include can hold 'claude' and 'mastodon'."""
+    domain = (domain or "").lower().removeprefix("www.")
+    if domain and (terms_entry(domain) or {}).get("ai_use") == "forbidden":
+        return "terms"
+    sig = outlet_signals(domain, data) if domain else {}
+    if sig.get("ai"):
+        return "robots"
+    if platform == "mastodon" and "mastodon" not in include:
+        return "mastodon"
+    if sig.get("claude") and "claude" not in include:
+        return "claude"
+    return ""
+
+
+def hold_reasons(df: pd.DataFrame, data=None, include=()) -> pd.Series:
+    """hold_reason for each row ('' for the rows Claude may read)."""
     if not len(df):
-        return pd.Series(False, index=df.index)
+        return pd.Series("", index=df.index, dtype=object)
     doms = df["url"].fillna("").astype(str).map(domain_of)
     if "author_handle" in df:
         doms = doms.where(doms != "", df["author_handle"].fillna("").astype(str).str.lower())
-    barred = {d: (terms_entry(d) or {}).get("ai_use") == "forbidden" for d in doms.unique()}
-    return doms.map(barred).astype(bool)
+    plats = df["platform"].fillna("").astype(str) if "platform" in df else pd.Series("", index=df.index)
+    memo = {k: hold_reason(k[0], k[1], data, include) for k in set(zip(doms, plats))}
+    return pd.Series([memo[k] for k in zip(doms, plats)], index=df.index, dtype=object)
+
+
+def ai_barred_mask(df: pd.DataFrame, data=None, include=()) -> pd.Series:
+    """True for items that stay out of everything Claude reads (hold_reason). They stay in the counts."""
+    return hold_reasons(df, data, include) != ""
 
 
 def _slug_title(url: str) -> str:
@@ -2039,8 +2312,8 @@ class News(Collector):
 
 
 class Blogs(Collector):
-    """Public tag feeds of blog platforms, built from the query: Medium (medium.com/feed/tag/<tag>)
-    and WordPress.com (wordpress.com/tag/<tag>/feed/). No key. Add any other blog with --feed URL."""
+    """Public tag feeds of WordPress.com (wordpress.com/tag/<tag>/feed/), built from the query. No key. Add
+    any other blog with --feed URL. Medium is blocked (SITE_RULES): its Rules forbid automated access."""
     platform, needs = "blogs", ()
 
     @staticmethod
@@ -2051,7 +2324,7 @@ class Blogs(Collector):
     def _read(self, slugs, qtype, qval, since, until, limit):
         robots, out, seen = ROBOTS, [], set()
         for slug in slugs:
-            for label, url in (("medium", f"https://medium.com/feed/tag/{slug}"), ("blog", f"https://wordpress.com/tag/{slug}/feed/")):
+            for label, url in (("blog", f"https://wordpress.com/tag/{slug}/feed/"),):
                 if not robots.check(url)[0]:
                     continue
                 try:
@@ -2064,7 +2337,7 @@ class Blogs(Collector):
                         continue
                     seen.add(p.post_id)
                     p.platform = "blogs"
-                    p.author_handle = p.author_handle if label == "medium" else domain_of(p.url)
+                    p.author_handle = domain_of(p.url)
                     p.kind = "article" if len(p.text.split()) > 120 else "post"
                     p.query_type, p.query_value = qtype, qval
                     out.append(p)
@@ -2077,7 +2350,7 @@ class Blogs(Collector):
         return []
 
     def user(self, handle, since, until, limit):
-        raise NotImplementedError("blogs: use --feed URL for one blog, such as medium.com/feed/@author")
+        raise NotImplementedError("blogs: use --feed URL for one blog, such as example.wordpress.com/feed/")
 
 
 # How to give the skill access to each source that needs a key or an approval. Shown when a source is skipped.
@@ -2165,6 +2438,15 @@ def access_report(data: Path) -> str:
             L += [f"| {d} | {v.get('fetched', 0)} | {', '.join(f'{k} {n}' for k, n in v.get('skipped', {}).items())} {v.get('why', '')} |"
                   for d, v in sorted(blocked.items())]
             L.append("")
+    sig = _run_signals(data)
+    if sig:
+        L += ["## Sites that limit AI use", "",
+              "Their robots.txt says no to AI use or blocks Claude by name. The run read them as robots.txt allows, and "
+              "digest keeps their items out of the reading packet (see the Reading packet section of SKILL.md).", "",
+              "| Site | Says no to AI use | Blocks Claude by name | Reference only |", "|---|---|---|---|"]
+        L += [f"| {h} | {', '.join(v.get('ai', [])) or '-'} | {', '.join(v.get('claude', [])) or '-'} | {'yes' if v.get('reference') else '-'} |"
+              for h, v in sorted(sig.items())]
+        L.append("")
     if len(L) <= 4:
         L += ["Every source in this run was read.", ""]
     for name, why in CLOSED.items():
@@ -2367,14 +2649,15 @@ RESTRICTED = {
 # Ready-made approvals that init --approve can write, each with the conditions that come with it.
 PRESET_APPROVALS = {
     "gdelt": "Preset approval: GDELT DOC 2.0 headlines, links and dates only (no article text), one request every 6 seconds.",
-    "mastodon": "Preset approval: public hashtag timelines and public accounts on the named servers. Honour each author's "
-                "opt-out and deletion requests (purge --author).",
+    "mastodon": "Preset approval: public hashtag timelines and public accounts on the named servers, public posts only. "
+                "Honour each author's opt-out and deletion requests (purge --author). Posts stay out of the reading packet "
+                "unless digest --include-mastodon is passed.",
     "bluesky": "Preset approval: public posts through the official API with your own app password. Remove deleted posts and "
                "honour deletion requests (purge --author).",
 }
 API_HOSTS = {"bluesky": ["bsky.social"], "youtube": ["www.googleapis.com"], "reddit": ["www.reddit.com", "oauth.reddit.com"],
              "threads": ["graph.threads.com"], "instagram": ["graph.facebook.com"], "gdelt": ["api.gdeltproject.org"],
-             "guardian": ["content.guardianapis.com"], "nytimes": ["api.nytimes.com"], "blogs": ["medium.com", "wordpress.com"]}
+             "guardian": ["content.guardianapis.com"], "nytimes": ["api.nytimes.com"], "blogs": ["wordpress.com"]}
 CLOSED = {"x": "X's API search is paid, and the free tier does not cover research search.",
           "linkedin": "LinkedIn restricts reading member posts to approved partners.",
           "facebook": "Meta offers public-post access only through approved research programs.",
@@ -4696,10 +4979,12 @@ def build_pdf(data_dir, blog_path, out_path, title=None, author="", full=False, 
                     last[m["platform"]] = m
                 notes += [f"{k}: {(m.get('error') or m['status'])[:140]}" for k, m in last.items()
                           if m.get("status") != "ok" and k not in {"purge", "fetch-text", "videos"}]
-        n_barred = int(ai_barred_mask(df).sum())
+        held_file = Path(data_dir) / "outputs" / HELD_FILE
+        held = json.loads(held_file.read_text()) if held_file.exists() else {"by_reason": hold_reasons(df, data_dir).value_counts().drop("", errors="ignore").to_dict()}
+        n_barred = int(sum(held.get("by_reason", {}).values()))
         if n_barred:
-            p1.append(("small", f"{n_barred:,} items come from outlets whose terms forbid AI use. They are counted here and "
-                                "were kept out of the material the AI assistant read."))
+            why = ", ".join(f"{n:,} because {HOLD_TEXT.get(k, k)}" for k, n in held["by_reason"].items())
+            p1.append(("small", f"{n_barred:,} items were counted here and kept out of the material the AI assistant read: {why}."))
         if notes:
             p1.append(("h3", "Sources the run could not use"))
             p1.append(("bullets", list(dict.fromkeys(notes)), "small"))
@@ -5123,8 +5408,8 @@ SOURCE_REGISTRY = {
                 "notes": "Metadata only (headline, abstract, lead paragraph). Its pages and feeds are blocked (SITE_RULES)."},
     "news": {"docs": "each outlet's robots.txt, sitemaps and feeds", "terms": "each outlet's terms",
              "notes": "Needs --country or --site, and a site:<domain> row approved for each outlet. robots.txt is not permission."},
-    "blogs": {"docs": "Medium and WordPress.com tag feeds", "terms": "https://policy.medium.com/medium-terms-of-service-9db0094a1e0f and https://wordpress.com/tos/",
-              "notes": "Medium and WordPress.com tag feeds. Medium is headlines only: titles and short summaries."},
+    "blogs": {"docs": "WordPress.com tag feeds", "terms": "https://wordpress.com/tos/",
+              "notes": "WordPress.com tag feeds. Medium is blocked: its Rules forbid automated access."},
     "feeds": {"docs": "each site's feed", "terms": "each site's terms",
               "notes": "Recent items only. Each feed's site needs a site:<domain> row approved."},
     "sitemaps": {"docs": "https://www.sitemaps.org/protocol.html", "terms": "each site's terms and robots.txt",
@@ -5187,6 +5472,9 @@ def _registry_row(source: str) -> dict:
         row.update(robots_url=f"https://{dom}/robots.txt", terms_url=f"https://{dom}/ (find the terms page)")
         if kind == "site":
             row["notes"] = f"{outlet_name(dom)} ({outlet_country(dom) or 'country not listed'}). Headlines, summaries and links from its sitemaps and feeds."
+        elif kind == "mastodon":
+            row.update(terms_url=f"https://{dom}/terms-of-service", api_docs_url=SOURCE_REGISTRY["mastodon"]["docs"])
+            row["notes"] = f"Public posts from the Mastodon server {dom}, through its API. Approve after reading its terms and rules."
         elif kind == "video":
             row["notes"] = ("Video files for transcribe. Approve only when the host's terms allow downloading and transcribing "
                             "the audio, for every part of a stream.")
@@ -5267,6 +5555,8 @@ def cmd_init(a):
     if "news" in plats or getattr(a, "country", None):
         sites += [d for d, _, _ in news_candidates(getattr(a, "country", None), None)]
     wanted = plats + [f"site:{x.strip().lower().removeprefix('www.')}" for x in sites if x.strip()]
+    if "mastodon" in plats:
+        wanted += [f"mastodon:{s}" for s in Mastodon(getattr(a, "mastodon_server", None)).servers]
     wanted += [f"fulltext:{x.strip().lower().removeprefix('www.')}" for x in (a.fulltext or []) if x.strip()]
     wanted += [f"video:{x.strip().lower().removeprefix('www.')}" for x in (getattr(a, "video", None) or []) if x.strip()]
     old = {} if a.force else (load_registry(data) or {})
@@ -5276,10 +5566,14 @@ def cmd_init(a):
         if src.lower() not in rows:
             rows[src.lower()] = _registry_row(src)
             added += 1
+    servers = [f"mastodon:{s}" for s in Mastodon(getattr(a, "mastodon_server", None)).servers]
     for name in approve:
-        row = rows.setdefault(name, _registry_row(name))
-        row.update(decision="approve", reviewer=a.reviewer.strip(), date_checked=today,
-                   notes=(PRESET_APPROVALS[name] + " " + row.get("notes", "")).strip())
+        for key in [name] + (list(dict.fromkeys([k for k in rows if k.startswith("mastodon:")] + servers)) if name == "mastodon" else []):
+            row = rows.setdefault(key, _registry_row(key))
+            if row.get("decision") == "blocked":
+                continue
+            row.update(decision="approve", reviewer=a.reviewer.strip(), date_checked=today,
+                       notes=(PRESET_APPROVALS[name] + " " + row.get("notes", "")).strip())
     pd.DataFrame(list(rows.values()), columns=REGISTRY_COLUMNS).to_csv(reg, index=False)
     print(f"{'wrote' if not old else 'updated'} {reg}: {len(rows)} sources, {added} new"
           + (f", approved {', '.join(approve)}" if approve else "") + ".")
@@ -5432,11 +5726,11 @@ class Skip(Exception):
         self.status, self.why = status, why
 
 
-def _hosts_approved(reg, hosts) -> tuple[list[str], dict]:
-    """The hosts whose site:<domain> row is approved, and {host: why} for the others."""
+def _hosts_approved(reg, hosts, kind: str = "site") -> tuple[list[str], dict]:
+    """The hosts whose <kind>:<domain> row is approved, and {host: why} for the others."""
     ok, refused = [], {}
     for h in dict.fromkeys(hosts):
-        good, why = approval(reg, f"site:{h}")
+        good, why = approval(reg, f"{kind}:{h}")
         if good:
             ok.append(h)
         else:
@@ -5476,7 +5770,8 @@ def plan_source(name: str, a, reg) -> dict:
             p["feeds"] = [(lab, u) for lab, u in feeds if domain_of(u) in good]
             p["hosts"] = good
         elif name == "mastodon":
-            p["hosts"] = Mastodon(a.mastodon_server).servers
+            good, p["refused"] = _hosts_approved(reg, Mastodon(a.mastodon_server).servers, "mastodon")
+            p["hosts"] = good
         else:
             p["hosts"] = list(API_HOSTS.get(name, []))
     except NotImplementedError as e:
@@ -5486,8 +5781,9 @@ def plan_source(name: str, a, reg) -> dict:
     if not ok:
         p["why"] = why
         return p
-    if name in ("news", "sitemaps", "feeds") and not p["hosts"]:
-        p["why"] = (f"no site for {name} is approved in sources.csv. Approve each site:<domain> row after reading the "
+    if name in ("news", "sitemaps", "feeds", "mastodon") and not p["hosts"]:
+        row = "mastodon:<server>" if name == "mastodon" else "site:<domain>"
+        p["why"] = (f"no site for {name} is approved in sources.csv. Approve each {row} row after reading the "
                     "site's terms" + (f" ({'; '.join(f'{h}: {w}' for h, w in list(p['refused'].items())[:3])})" if p["refused"] else ""))
         return p
     p.update(ok=True, status="approved")
@@ -5541,7 +5837,7 @@ def cmd_collect(a):
     left, kept_total = len(runnable), 0
     for name in names:
         started, path, c, plan = datetime.now(timezone.utc).isoformat(), None, None, plans[name]
-        HTTP.bind(data, name)
+        HTTP.bind(data, name, allowed=plan["hosts"] if plan["ok"] else [])
         before = HTTP.n
         share = share_of(budget - kept_total, left) if budget is not None and name in runnable else None
         # --max-posts replaces the default cap. An explicit --limit still applies on top of it.
@@ -5571,7 +5867,7 @@ def cmd_collect(a):
             elif name == "nytimes":
                 c = NYTimes(a.nyt_mode, q)
             elif name == "mastodon":
-                c = Mastodon(a.mastodon_server)
+                c = Mastodon(plan["hosts"])
             else:
                 c = COLLECTORS[name]()
             if a.type == "user":
@@ -5658,7 +5954,7 @@ def cmd_fetch_text(a):
         raise SystemExit("fetch-text reads article pages only from domains approved in sources.csv. For each one, read the "
                          "site's terms, run init --fulltext DOMAIN to add its row, then set decision=approve, date_checked "
                          "and reviewer. Blocked and headlines-only sites (SITE_RULES) can't be approved.")
-    HTTP.bind(data, "fetch-text")
+    HTTP.bind(data, "fetch-text", allowed=domains)
     HTTP.keep_raw = bool(a.keep_raw)
     HTTP.site_budget = a.max_requests_per_site
     df = df.assign(created_at=df["created_at"].map(lambda t: t.isoformat() if pd.notna(t) else ""))
@@ -5801,13 +6097,23 @@ def cmd_analyze(a):
     print(f"outputs in {out}. Read audit.md, then write the digest and read it, then summary.json.")
 
 
+HELD_FILE = "held_out.json"       # how many items digest kept out of the reading packet, and why
+
+
 def cmd_digest(a):
-    """Writes outputs/reading_packet.md: the material to read before looking at any numbers."""
+    """Writes outputs/reading_packet.md: the material to read before looking at any numbers. Items that
+    hold_reason names stay out of it, and outputs/held_out.json counts them."""
     require_fresh_outputs(a.data)
     out = Path(a.data) / "outputs"
     df = pd.read_parquet(out / "posts_analyzed.parquet")
-    barred = ai_barred_mask(df)
-    held = df.loc[barred, "url"].map(domain_of).value_counts()
+    include = tuple(k for k, on in (("claude", getattr(a, "include_claude_blocked", False)),
+                                         ("mastodon", getattr(a, "include_mastodon", False))) if on)
+    reasons = hold_reasons(df, a.data, include)
+    barred = reasons != ""
+    by_reason = reasons[barred].value_counts().to_dict()
+    held = {k: df.loc[reasons == k, "url"].map(domain_of).value_counts() for k in by_reason}
+    (out / HELD_FILE).write_text(json.dumps({"by_reason": by_reason, "include": list(include)}, indent=1))
+    refs = sorted({d for d in df.loc[~barred, "url"].map(domain_of).unique() if d and outlet_signals(d, a.data).get("reference")})
     df = df[~barred].copy()
     df["created_at"] = pd.to_datetime(df["created_at"], utc=True)
     df["month"] = df["created_at"].dt.strftime("%Y-%m")
@@ -5832,13 +6138,20 @@ def cmd_digest(a):
              f"By source: " + ", ".join(f"{k} {v:,}" for k, v in df["platform"].value_counts().items()) + ".", "",
              "Read all of it before opening summary.json. Note storylines, news pegs, voices, positions, "
              "claims to check, surprises and absences in outputs/notes.md.", ""]
-    if len(held):
-        lines += [f"{int(held.sum()):,} items from outlets whose terms forbid AI use ({', '.join(held.index[:8])}) are left out "
-                  "of this packet. They still count in the numbers. Don't quote or summarise them.", ""]
+    for k, counts in held.items():
+        names = ", ".join(x or "unnamed" for x in counts.index[:8]) + (" and others" if len(counts) > 8 else "")
+        lines += [f"{int(counts.sum()):,} items are left out of this packet because {HOLD_TEXT[k]} ({names})."
+                  + (" Pass digest --include-claude-blocked to read them." if k == "claude" else "")
+                  + (" Pass digest --include-mastodon to read them." if k == "mastodon" else ""), ""]
+    if held:
+        lines += ["The items left out still count in the numbers. Don't quote or summarise them.", ""]
+    if refs:
+        lines += ["These outlets ask that their text be used only as a reference (Content-Signal use=reference): "
+                  + ", ".join(refs[:12]) + ". Quote them only briefly, and always with the link.", ""]
 
     heads = json.loads((out / "headlines.json").read_text()) if (out / "headlines.json").exists() else []
     for h in heads:
-        h["links"] = [l for l in h.get("links", []) if (terms_entry(domain_of(l.get("url", ""))) or {}).get("ai_use") != "forbidden"]
+        h["links"] = [l for l in h.get("links", []) if not hold_reason(domain_of(l.get("url", "")), "", a.data, include)]
     heads = [h for h in heads if h["links"]]
     if heads:
         lines += ["## 0. Main headlines", "", "The stories most outlets ran. Each one is a group of near-identical headlines.", ""]
@@ -5941,7 +6254,7 @@ def cmd_transcribe(a):
         raise SystemExit("transcribe reads video only from hosts approved in sources.csv. For each host, read its terms, "
                          "run init --video DOMAIN to add its row, then set decision=approve, date_checked and reviewer.")
     require_ethics(data, "transcribe")
-    HTTP.bind(data, "transcribe")
+    HTTP.bind(data, "transcribe", allowed=allowed)
     out = transcribe_videos(cands, data / "videos", WhisperTranscriber(a.model), max_seconds=a.max_minutes * 60,
                             min_prob=a.min_language_prob, limit=a.max_videos, allowed=allowed)
     HTTP.bind(None, "")
@@ -6380,7 +6693,15 @@ def _selftest_policy(tmp: Path):
     TDM.clear()
     assert site_rule("https://api.nytimes.com/svc/x")[1] == "api" and site_rule("https://www.nytimes.com/a.html")[1] == "block"
     assert policy_refusal("https://feeds.bbci.co.uk/news/rss.xml") and not policy_refusal("https://api.nytimes.com/svc/x")
-    assert not policy_refusal("https://medium.com/feed/tag/x", "blogs") and policy_refusal("https://medium.com/@a/story", "fetch-text")
+    assert policy_refusal("https://medium.com/feed/tag/x", "blogs") and policy_refusal("https://www.myjoyonline.com/x", "fetch-text")
+    assert not policy_refusal("https://www.myjoyonline.com/feed/", "feeds") and API_HOSTS["blogs"] == ["wordpress.com"]
+    for u in ("https://www.ansa.it/english/x", "https://www.nyasatimes.com/x", "https://indianexpress.com/x", "https://www.fijitimes.com.fj/x",
+              "https://www.irishtimes.com/x", "https://www.washingtonpost.com/x", "https://www.propublica.org/x",
+              "https://www.newtimes.co.rw/x", "https://mstdn.social/api/v1/timelines/tag/x"):
+        assert policy_refusal(u, "feeds"), u
+    for u in ("https://www.graphic.com.gh/x", "https://guardian.ng/x", "https://www.thelocal.se/x", "https://english.elpais.com/x",
+              "https://www.thenationalnews.com/x", "https://gulfnews.com/x", "https://www.timesofisrael.com/x", "https://www.dawn.com/x"):
+        assert policy_refusal(u, "fetch-text") and not policy_refusal(u, "feeds"), u
     assert policy_refusal("https://www.threads.com/@a/post/1") and policy_refusal("https://www.threads.net/@a")
     assert policy_refusal("https://www.instagram.com/explore/tags/x/") and not policy_refusal("https://graph.facebook.com/v25.0/ig_hashtag_search")
     assert not policy_refusal("https://graph.threads.com/v1.0/keyword_search") and not policy_refusal("https://graph.threads.net/v1.0/me")
@@ -6392,7 +6713,21 @@ def _selftest_policy(tmp: Path):
         assert policy_refusal(u, "fetch-text"), u
     ai = pd.DataFrame({"url": ["https://www.ft.com/content/x", "https://www.nytimes.com/2026/x.html", "https://www.smh.com.au/x",
                                "https://www.npr.org/x"]})
-    assert ai_barred_mask(ai).tolist() == [True, True, True, False], "AI-banning outlets and NYT stay out of the reading packet"
+    assert ai_barred_mask(ai, include=("claude",)).tolist() == [True, True, True, False], "AI-banning outlets and NYT stay out"
+    assert hold_reasons(ai).tolist() == ["terms", "terms", "terms", "claude"], "NPR's robots.txt blocks Claude by name"
+    # robots.txt AI signals: Content-Signal, Content-Usage, __usage_ai-training, RSL and Claude-named groups
+    sig = robots_signals("User-agent: *\nContent-Signal: search=yes, ai-train=no, use=reference\nAllow: /\n\n"
+                         "User-agent: ClaudeBot\nUser-agent: GPTBot\nDisallow: /\n\nUser-agent: Claude-User\nDisallow: /private\n\n"
+                         "User-agent: __usage_ai-training\nDisallow: /\nX-RSL: https://a.example/l.xml\n")
+    assert sig["claude"] == ["claudebot"] and sig["reference"] and sig["licences"] == ["https://a.example/l.xml"], sig
+    assert sig["ai"] == ["Content-Signal ai-train=no", "RSL licence https://a.example/l.xml", "__usage_ai-training: Disallow: /"], sig
+    assert robots_signals("User-agent: *\nContent-Usage: train-ai=n\nAllow: /\n")["ai"] == ["Content-Usage train-ai=n"]
+    assert robots_signals("User-agent: ClaudeBot\nDisallow: /\nAllow: /\n") == {"ai": [], "claude": [], "reference": False, "licences": []}
+    assert outlet_signals("www.nation.africa")["reference"] and hold_reason("nation.africa") == "robots"
+    assert hold_reason("fosstodon.org", "mastodon") == "mastodon" and hold_reason("fosstodon.org", "mastodon", include=("mastodon",)) == ""
+    assert hold_reason("mastodon.social", "mastodon", include=("mastodon",)) == "claude", "its robots.txt blocks ClaudeBot"
+    assert Mastodon.opt_out({"visibility": "unlisted"}) == "visibility unlisted" and not Mastodon.opt_out({"visibility": "public"})
+    assert "mstdn.social" not in Mastodon.SERVERS
     assert "nytimes" in RESTRICTED and "nytimes" not in DEFAULT_PLATFORMS.split(",")
     th = pd.DataFrame({"url": ["https://www.threads.com/@a/post/1", "https://www.instagram.com/p/x/"], "author_handle": ["a", "b"]})
     assert not ai_barred_mask(th).any(), "posts from the Threads and Instagram APIs stay in the reading packet"
@@ -6413,7 +6748,11 @@ def _selftest_policy(tmp: Path):
                    "https://part.example/robots.txt": (200, {}, "User-agent: *\nDisallow: /\nAllow: /feeds/\n"),
                    "https://legal.example/robots.txt": (451, {}, ""), "https://loop.example/robots.txt": (301, {"Location": "/robots.txt"}, ""),
                    "https://html.example/robots.txt": (200, {"content-type": "text/html"}, "<!DOCTYPE html><html>Checking your browser</html>"),
-                   "https://gone410.example/robots.txt": (410, {}, ""), "https://gone410.example/page": (200, {}, "ok")})
+                   "https://gone410.example/robots.txt": (410, {}, ""), "https://gone410.example/page": (200, {}, "ok"),
+                   "https://r.example/to-other": (302, {"Location": "https://gone.example/page"}, ""),
+                   "https://sig.example/robots.txt": (200, {}, "User-agent: *\nContent-Signal: ai-train=no, use=reference\nAllow: /\n\n"
+                                                      "User-agent: ClaudeBot\nDisallow: /\n"),
+                   "https://sig.example/feed": (200, {}, "<rss/>")})
     HTTP = Http(transport=web, min_interval=0)
     HTTP.bind(tmp, "feeds")
     assert HTTP.get_text("https://r.example/old") == "<rss/>"
@@ -6435,6 +6774,22 @@ def _selftest_policy(tmp: Path):
     assert ROBOTS.check("https://own.example/x")[0], "a group for titus-scraper itself overrides the wildcard groups"
     assert ROBOTS.check("https://part.example/feeds/x")[0] and not ROBOTS.check("https://part.example/x")[0]
     assert HTTP.get_text("https://gone410.example/page") == "ok"
+    # what robots.txt says about AI use is recorded for the run, and reaches hold_reason
+    assert HTTP.get_text("https://sig.example/feed") == "<rss/>"
+    rec = json.loads((tmp / SIGNALS_FILE).read_text())["sig.example"]
+    assert rec["ai"] == ["Content-Signal ai-train=no"] and rec["claude"] == ["claudebot"] and rec["reference"], rec
+    assert hold_reason("sig.example", "feeds", tmp) == "robots" and hold_reason("sig.example", "feeds") == ""
+    assert "## Sites that limit AI use" in access_report(tmp) and "sig.example" in access_report(tmp)
+    # only the hosts approved for the source: a redirect off them is refused
+    HTTP.bind(tmp, "feeds", allowed=["r.example"])
+    assert HTTP.get_text("https://r.example/feed") == "<rss/>"
+    for url in ("https://r.example/to-other", "https://gone.example/page"):
+        try:
+            HTTP.get_text(url, tries=1)
+            raise AssertionError(f"{url} should have been refused")
+        except Blocked as e:
+            assert e.kind == "unapproved", (url, e.kind)
+    HTTP.bind(tmp, "feeds")
     assert len(wildcard_groups("User-agent: *\nAllow: /\nSitemap: https://a/s.xml\n\nUser-agent: a\nUser-agent: *\nDisallow: /\n")) == 2
     assert not any("news.google.com" in u or "reuters.com" in u or "s.example/private" in u for u in web.calls), web.calls
     assert any(l.get("status") == "refused" for l in (json.loads(x) for x in (tmp / "requests.jsonl").read_text().splitlines()))
@@ -6446,10 +6801,16 @@ def _selftest_policy(tmp: Path):
     HTTP.get_json("https://api.first.example/x", headers={"Authorization": "Bearer SECRET"})
     assert "Authorization" in seen[0][1] and "Authorization" not in seen[1][1]
     # raw capture only when asked
-    HTTP.transport = FakeWeb({"https://api.example/": (200, {"content-type": "application/json"}, {"items": [1]})})
+    HTTP.transport = FakeWeb({"https://api.example/": (200, {"content-type": "application/json"}, {"items": [1]}),
+                              "https://www.myjoyonline.com/": (200, {"content-type": "application/rss+xml"}, "<rss/>")})
     HTTP.keep_raw = True
     HTTP.get_json("https://api.example/y")
-    assert list((tmp / "raw_responses" / "unit").glob("*.gz"))
+    assert len(list((tmp / "raw_responses" / "unit").glob("*.gz"))) == 1
+    HTTP.get_text("https://www.myjoyonline.com/feed/")
+    assert len(list((tmp / "raw_responses" / "unit").glob("*.gz"))) == 1, "no raw bodies for a headlines-only site"
+    HTTP.bind(tmp, "mastodon")
+    HTTP.get_json("https://api.example/z")
+    assert not (tmp / "raw_responses" / "mastodon").exists(), "no raw bodies for Mastodon"
     HTTP = saved
     ROBOTS.clear()
     # approvals
@@ -6463,12 +6824,12 @@ def _selftest_policy(tmp: Path):
     assert approval(load_registry(tmp / "reg2"), "reddit")[0]
     assert news_candidates(None, None) == [] and news_candidates(None, ["example.org"])[0][0] == "example.org"
     assert "3news.com" in [d for d, _, _ in news_candidates(["Ghana"], None)]
-    # Medium is headlines only: its feed keeps the title and a short summary, never the story
+    # a headlines-only site's feed keeps the title and a short summary, never the story
     story = " ".join(f"word{i}" for i in range(400))
     md = (f'<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><item><title>A story</title>'
-          f'<link>https://medium.com/@a/a-story-1</link><pubDate>Wed, 04 Mar 2026 09:00:00 GMT</pubDate>'
+          f'<link>https://www.myjoyonline.com/a-story-1/</link><pubDate>Wed, 04 Mar 2026 09:00:00 GMT</pubDate>'
           f'<description>{" ".join(["intro"] * 80)}</description><content:encoded>{story}</content:encoded></item></channel></rss>').encode()
-    item = parse_feed(md, "https://medium.com/feed/tag/x", "medium")[0]
+    item = parse_feed(md, "https://www.myjoyonline.com/feed/", "news")[0]
     assert "word399" not in item.text and len(item.text.split()) <= SUMMARY_WORDS + 2, len(item.text.split())
     # YouTube items are deleted 30 days after collection, before any command reads the posts
     old = (datetime.now(timezone.utc) - timedelta(days=31)).isoformat()
@@ -6605,6 +6966,8 @@ def _selftest_optouts(tmp: Path):
     mix = pd.DataFrame({"url": ["https://apnews.com/article/x", "https://www.citinewsroom.com/a", "https://bsky.app/profile/a/post/1", ""],
                         "author_handle": ["", "", "a", "medium.com"]})
     assert ai_barred_mask(mix).tolist() == [True, False, False, True]
+    masto = pd.DataFrame({"url": ["https://fosstodon.org/@a/1", "https://www.citinewsroom.com/a"], "platform": ["mastodon", "news"]})
+    assert ai_barred_mask(masto).tolist() == [True, False] and not ai_barred_mask(masto, include=("mastodon",)).any()
     # page signals
     assert page_opt_out({"x-robots-tag": "noai"}, "") and not page_opt_out({"x-robots-tag": "googlebot: noindex"}, "")
     assert "noarchive" in page_opt_out({"x-robots-tag": "otherbot: noindex, titus-scraper: noarchive"}, "")
@@ -7078,6 +7441,11 @@ def _selftest_run(tmp: Path):
     assert approval(reg, "gdelt")[0] and approval(reg, "mastodon")[0] and not approval(reg, "bluesky")[0] and "site:3news.com" in reg
     assert reg["site:bbc.com"]["decision"] == "blocked" and reg["fulltext:myjoyonline.com"]["decision"] == "blocked"
     assert not approval(reg, "reddit")[0] and "site:ghanaweb.com" in reg
+    assert approval(reg, "mastodon:mastodon.social")[0] and "mastodon:mstdn.social" not in reg and not approval(reg, "mastodon:mstdn.social")[0]
+    plan = plan_source("mastodon", argparse.Namespace(mastodon_server=None), reg)
+    assert plan["ok"] and plan["hosts"] == Mastodon.SERVERS, plan
+    plan = plan_source("mastodon", argparse.Namespace(mastodon_server=["mstdn.social", "other.example"]), reg)
+    assert not plan["ok"] and "mstdn.social is blocked" in plan["refused"]["mstdn.social"] and "other.example" in plan["refused"], plan
     for bad in (["--approve", "reddit", "--reviewer", "x"], ["--approve", "gdelt"]):
         try:
             main(["init"] + base + bad)
@@ -7344,6 +7712,10 @@ def main(argv=None):
     d.add_argument("--news", type=int, default=150, help="most news items to include")
     d.add_argument("--chars", type=int, default=500, help="characters kept per item")
     d.add_argument("--seed", type=int, default=1)
+    d.add_argument("--include-claude-blocked", action="store_true",
+                   help="also read items from outlets whose robots.txt blocks Claude by name (left out by default)")
+    d.add_argument("--include-mastodon", action="store_true",
+                   help="also read Mastodon posts (left out by default, since several servers say posts are not for AI)")
     d.set_defaults(fn=cmd_digest)
 
     for name, fn in (("sample", cmd_sample), ("agree", cmd_agree), ("score", cmd_score)):

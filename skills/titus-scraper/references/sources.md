@@ -12,13 +12,27 @@ Platform rules change often. The limits below come from official pages as last r
 | `site:<domain>` | one site's sitemaps and feeds, for `news`, `sitemaps` and `feeds` | `site:3news.com` |
 | `fulltext:<domain>` | one site's article pages, for `fetch-text` | `fulltext:citinewsroom.com` |
 
-`init --approve gdelt,mastodon,bluesky --reviewer NAME` writes ready-made approvals for those three, with the conditions in the notes column. Approve every other row by hand after reading the terms. `collect --dry-run` shows what is approved and which hosts each source would contact, without sending a request.
+`init --approve gdelt,mastodon,bluesky --reviewer NAME` writes ready-made approvals for those three, with the conditions in the notes column. For Mastodon it also approves a `mastodon:<server>` row for each default server, except a blocked one. Approve every other row by hand after reading the terms. `collect --dry-run` shows what is approved and which hosts each source would contact, without sending a request.
 
 ## The terms register
 
 `references/terms_register.csv` has one row for each news outlet the script knows and each site on the blocked list: the terms page, the date the terms were read, the verdict (`allowed`, `headlines`, `blocked`, `api` or `unreviewed`), the clause behind it, whether the terms forbid AI use (`ai_use`), and who read them. `init` copies what the register says into each `site:` row of `sources.csv`. A test fails when an outlet has no row, when the register and `SITE_RULES` disagree, or when a review is more than a year old. To clear an outlet, read its terms, fill in its row, and add it to `SITE_RULES` too when the verdict is `blocked`, `headlines` or `api`. Most outlets are still `unreviewed`. Their `site:` rows can be approved only after you read their terms yourself.
 
 Items from outlets with `ai_use=forbidden` stay in the counts and out of the reading packet, the only file of collected text the AI assistant reads.
+
+### What robots.txt says about AI use
+
+Besides what a crawler may fetch, a robots.txt file can say how the content may be used. The script reads these signals (`robots_signals`):
+
+| Signal | Example | Effect |
+|---|---|---|
+| Content-Signal (Cloudflare) | `Content-Signal: search=yes, ai-train=no, use=reference` | `ai-train=no` or `ai-input=no` keeps the site's items out of the reading packet. `use=reference` asks for short, linked quotes only |
+| Content-Usage (IETF aipref) | `Content-Usage: train-ai=n` | out of the reading packet |
+| `__usage_ai-training` group | `User-agent: __usage_ai-training` then `Disallow: /` | out of the reading packet |
+| RSL licence | `License: https://site/license.xml` or `X-RSL:` | out of the reading packet, and `fetch-text` refuses the site until you take the licence |
+| A group for a Claude agent | `User-agent: ClaudeBot` then `Disallow: /` | out of the reading packet unless `digest --include-claude-blocked`. These groups don't bind titus-scraper, but they say what the publisher wants |
+
+`ROBOTS_SIGNALS` in the script holds what the files of the known outlets and Mastodon servers said when they were last read (10 December 2026, plus five files that refused that read, from the 6 December audit). Each run adds what its own reads find to `robots_signals.json` in the run folder, and `access_report.md` lists those sites. Mastodon posts also stay out of the packet unless `digest --include-mastodon`.
 
 ## Restricted sources
 
@@ -40,7 +54,11 @@ The script also carries `SITE_RULES`, a fixed list checked before every request 
 | aljazeera.com | blocked |
 | nytimes.com | blocked, feeds included. The NYT APIs (api.nytimes.com) stay open |
 | theguardian.com | blocked, feeds included. The Guardian API is the restricted `guardian` source |
-| medium.com, ghanaweb.com, myjoyonline.com | headlines only: titles and short summaries from feeds and sitemaps, never the article page or the full feed text |
+| ghanaweb.com, myjoyonline.com | headlines only: titles and short summaries from feeds and sitemaps, never the article page or the full feed text |
+| medium.com | blocked: Medium's Rules forbid any software, script, robot, spider or crawler that accesses the service, including to scrape or copy content |
+| washingtonpost.com, propublica.org, irishtimes.com, indianexpress.com, ansa.it, nyasatimes.com, newtimes.co.rw, fijitimes.com.fj | blocked: their terms forbid scraping or other automated collection, or building a database by systematic downloading |
+| mstdn.social | blocked: the Mastodon server's terms forbid scrapers, data mining and other automated access |
+| graphic.com.gh, guardian.ng, thelocal.se, english.elpais.com, thenationalnews.com, gulfnews.com, timesofisrael.com, dawn.com | headlines only, and `ai_use=forbidden`: their terms allow personal use only, or forbid copying, cataloguing or AI use without permission |
 | threads.com, threads.net, instagram.com | blocked: their robots.txt disallows every bot without its own rules, and Meta's Automated Data Collection Terms bar automated collection without Meta's written permission. The Threads API (graph.threads.com) and the Instagram API (graph.facebook.com) stay open as the `threads` and `instagram` sources |
 | nypost.com, dw.com, thestar.com.my | blocked: their robots.txt says collecting or scraping their content by automated means is prohibited without written permission |
 | thetimes.co.uk | blocked: its robots.txt disallows every bot without its own rules |
@@ -50,7 +68,7 @@ The script also carries `SITE_RULES`, a fixed list checked before every request 
 
 Each entry has its reason and the date it was added. Change one only after reading that site's current terms.
 
-robots.txt is read as RFC 9309 sets out (with the protego parser). A 404 or 410 answer means the site has no rules. Any other error (401, 403, 429, 451, a server error, more than 5 redirects or a network failure) means the site counts as closed for the run, because its rules can't be read. So does an HTML page served in place of robots.txt, such as a block or challenge page. Each redirect is checked against `SITE_RULES` and robots.txt before it is followed, up to 5 in a row.
+robots.txt is read as RFC 9309 sets out (with the protego parser). A 404 or 410 answer means the site has no rules. Any other error (401, 403, 429, 451, a server error, more than 5 redirects or a network failure) means the site counts as closed for the run, because its rules can't be read. So does an HTML page served in place of robots.txt, such as a block or challenge page. Each redirect is checked against `SITE_RULES` and robots.txt before it is followed, up to 5 in a row. Each source also reads only the hosts approved for it in `sources.csv` (its API hosts, or its approved `site:`, `mastodon:` or `fulltext:` rows), so a redirect, a feed found on a home page or a child sitemap that leads to another host is refused and logged. `--keep-raw` never saves the bodies of headlines-only sites.
 
 One rule is stricter than the standard. RFC 9309 merges all the groups for every bot (`User-agent: *`), and a tie between `Allow` and `Disallow` goes to `Allow`. Some sites behind a CDN end up with two such groups, the CDN's saying `Allow: /` and the site's own saying `Disallow: /`, which the standard reads as open. The script also asks each `*` group on its own, and refuses a URL that any of them disallows, unless the file has a group for `titus-scraper` itself.
 
@@ -59,13 +77,13 @@ One rule is stricter than the standard. RFC 9309 merges all the groups for every
 | Source (`--platforms`) | What it gives | Limits | Access | Account format for `--type user` |
 |---|---|---|---|---|
 | Bluesky (`bluesky`) | keyword and hashtag search, author feeds with reposts kept apart | 100 posts a call. Search ranking affects coverage | app password: `BSKY_HANDLE`, `BSKY_APP_PASSWORD` | `name.bsky.social` |
-| Mastodon (`mastodon`) | public hashtag timelines from several servers, public account statuses | 40 posts a call. Each server sees only what reaches it. Some servers require login for hashtag timelines and are skipped | none | `user@server` |
+| Mastodon (`mastodon`) | public hashtag timelines from several servers, public account statuses (public visibility only) | 40 posts a call. Each server sees only what reaches it. Some servers require login for hashtag timelines and are skipped | none | `user@server` |
 | YouTube (`youtube`, restricted) | video search, comment threads, a channel's uploads | 100 `search.list` calls a day plus 10,000 units for other calls. Items are deleted 30 days after collection | API key: `YOUTUBE_API_KEY`, and `approval_ref` | `@handle` |
 | Reddit (`reddit`, restricted) | subreddit search, submissions and comments | about 100 queries a minute | research use needs Reddit for Researchers approval, named in `approval_ref` | username |
 | Threads (`threads`) | keyword search back to July 2023 | 2,200 queries a day | searching other people's posts needs Meta's approval of `threads_keyword_search` | `me`, or `handle:keyword` |
 | Instagram (`instagram`) | hashtag media from the last 24 hours, Business and Creator accounts | 30 hashtags per 7 days | Business or Creator account and Public Content Access review | username |
 
-Mastodon servers have their own rules. Some forbid research collection. Read each server's about page and drop servers that refuse with `--mastodon-server`. The script skips the posts of authors who opt out (an account marked `noindex` or not `indexable`, or #nobot, #noindex, #nosearch or #noarchive in the bio, profile fields or post) and counts them in the manifest.
+Mastodon servers have their own rules. Some forbid research collection. Each server needs its own `mastodon:<server>` row approved in `sources.csv`. The terms register holds the default servers: mastodon.social and mastodon.online share terms that don't restrict reading public posts through the API, fosstodon.org and journa.host publish no terms, and mstdn.social is blocked because its terms forbid scrapers. Read each server's terms and drop servers that refuse with `--mastodon-server`. Only posts with public visibility are kept, and raw responses are never saved for Mastodon. The script skips the posts of authors who opt out (an account marked `noindex` or not `indexable`, or #nobot, #noindex, #nosearch or #noarchive in the bio, profile fields or post) and counts them in the manifest.
 
 Every source stops at its stated daily limit: 500 calls for NYT and the Guardian, 100 searches and 10,000 calls for YouTube. The count is kept per day (UTC) in `~/.titus_scraper/usage.json`, shared by every run folder. Every host gets at most 2,000 requests in one run (`--max-requests-per-site`), and the run honours `Retry-After` in both its forms.
 
@@ -98,7 +116,7 @@ For each site it reads the sitemaps that robots.txt lists (news sitemaps first, 
 | The New York Times (`nytimes`) | Article Search (`--nyt-mode search`) or the Archive API (`--nyt-mode archive`, every article of a month in one call): headline, abstract, lead paragraph, URL, date | NYT's FAQ has stated 5 calls a minute and 500 a day (check). The collector waits 12.5 seconds and stops at 500 | free key, `NYT_API_KEY`, and `approval_ref` (restricted). Metadata only. Pages and feeds are blocked. The API terms forbid commercial use, using the content to develop software or train AI, and giving cached data sets to anyone else, so NYT items stay out of the reading packet |
 | News sitemaps (`sitemaps`) | every URL a site lists for search engines, with headline and date in Google News sitemaps, and a headline read from the URL otherwise | reads up to `--max-sitemaps` files, newest first, skipping those last changed before the window | an approved `site:<domain>` row. robots.txt is checked for every sitemap |
 | Outlet feeds (`feeds --outlet NAME`) | an outlet's own RSS feed (npr) | recent items only | an approved `site:<domain>` row |
-| Blogs, Substack (`feeds --feed URL`) | the site's own feed (`/feed`, `medium.com/feed/@author`) | recent items, often 10 to 100. Medium items keep the title and a short summary only | an approved `site:<domain>` row |
+| Blogs, Substack (`feeds --feed URL`) | the site's own feed (`/feed`) | recent items, often 10 to 100. Medium's feeds are blocked | an approved `site:<domain>` row |
 
 The Google News search routes (`--site` for feeds, `--google-news`) were removed, because Google News is blocked. Report coverage by outlet so readers can see the mix.
 
@@ -119,7 +137,7 @@ The Google News search routes (`--site` for feeds, `--google-news`) were removed
 
 ## Blogs (`blogs`, no key)
 
-Medium tag feeds (`medium.com/feed/tag/<tag>`) and WordPress.com tag feeds (`wordpress.com/tag/<tag>/feed/`), built from each hashtag and phrase. Medium items keep the title and a short summary, never the full story. Feeds carry recent posts only. Add any blog or Substack with `--feed URL`.
+WordPress.com tag feeds (`wordpress.com/tag/<tag>/feed/`), built from each hashtag and phrase. Medium is blocked: its Rules forbid automated access. Feeds carry recent posts only. Add any blog or Substack with `--feed URL`.
 
 ## Videos
 
