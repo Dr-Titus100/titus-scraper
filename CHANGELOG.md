@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+Compliance fixes from two outside reviews, part 3 of 3.
+
+- The sentiment, emotion, stance, topic and entity models skip items from outlets whose terms forbid AI use, and YouTube items. YouTube's developer policies (section III.E, item 8, and section L) forbid new or derived metrics from API data without YouTube's approval. A new restricted row, `youtube-metrics`, records that approval. Skipped items still count in volumes, keyness, networks and headlines, and `summary.json` says how many were skipped and why. The validation sample takes scored items only.
+- What Claude reads besides the reading packet: `summary.json` lists only headlines Claude may read, `topics.csv` no longer carries BERTopic's sample posts, and SKILL.md names the files Claude shouldn't open.
+- The Guardian: its Open Platform terms say to delete or re-request content at least every 24 hours. Guardian items are now deleted 24 hours after collection, every time a command loads the posts.
+- Bluesky: posts from accounts with the `!no-unauthenticated` label are skipped and counted. The label asks apps not to show their posts to logged-out viewers.
+- `collect` warns from 60 days before a dated API route closes: Reddit's Data API (access removal from 12 January 2027, closed in March 2027, per Reddit's r/redditdev post of 30 September 2026) and Instagram's Graph API v25.0 (29 July 2028).
+- Threads: Meta's docs confirm that keyword search covers only the user's own posts until Meta approves `threads_keyword_search`. The comment now says so, with the date it was checked.
+- `purge` lists the reports and blog drafts it doesn't change, and the docs no longer say it reaches every file.
+- Docs: the README says what the checks do and that they don't settle whether a use is allowed. The ethics guide calls skipping `noindex` and `noarchive` pages a cautious choice. `references/methods.md` gains a methods paragraph to adapt for a thesis or paper.
+- The self-test covers the model skip, the readable headlines, the date warnings, the Bluesky label, the Guardian deletion, and checks that a guessed `/feed` or `/rss` path that robots.txt forbids is never requested.
+
 Compliance fixes from two outside reviews, part 2 of 3.
 
 - I read the terms of the 17 publishers the second review named, and Medium's Rules, on 10 December. The terms register quotes each clause.

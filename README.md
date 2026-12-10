@@ -2,7 +2,7 @@
 
 titus-scraper is a skill for Claude, and a command-line tool for anyone, that studies a hashtag, a topic or a public account across public social posts and news, or compares two to four topics side by side. Give it `#BlackLivesMatter`, a list of spellings such as `#MakeAmericaGreatAgain,#MAGA,#maga`, "Make America Great Again" or `user@mastodon.social`, and it collects public posts and articles through official APIs, feeds and sitemaps, audits the data, analyses the text, and produces one PDF: a news-style blog post on what people said and what the news reported, with seven key figures, every important finding and the ten most relevant sources. `report --full` adds the full analysis report behind it.
 
-It reads public material only, through the routes each source offers for machines, and only from the sources you approve in the study's source registry (`sources.csv`) after reading their terms. It never logs in on anyone's behalf, gets around a paywall, a rate limit or a block, or uses scraping tools that break a platform's terms.
+It reads public material only, through the routes each source offers for machines, and only from the sources you approve in the study's source registry (`sources.csv`) after reading their terms. It doesn't log in on anyone's behalf, get around a paywall, a rate limit or a block, or use scraping tools such as snscrape. These checks lower the risk. They don't settle it: a page you can reach is not a page you may use. You still read each source's terms, approve it in `sources.csv`, and decide what the study may do with the material.
 
 ## Sources
 
@@ -36,7 +36,7 @@ When a source needs a key or login that isn't set, the run skips it and carries 
 - A report that holds the blog post by default, as a PDF or, with `report --format`, as Microsoft Word (.docx), Markdown, a self-contained HTML page or LaTeX (.tex), with seven key figures and their explanations (posts over time, an oval word cloud, the most used words, the word network, the hashtag network, the tone of coverage by platform and sentiment over time) and the 10 most relevant sources linked. `report --full` adds the analysis report, and `--max-sources` changes the number of sources
 - Robustness checks that recompute the headline numbers on other reasonable versions of the data
 - Two-coder validation with Cohen's kappa, Krippendorff's alpha, macro-F1, per-class scores and error-corrected shares
-- `purge` for platform retention rules and deletion requests, reaching every file built from the deleted posts
+- `purge` for platform retention rules and deletion requests, reaching the tables, packets and caches built from the deleted posts. Reports and blog drafts already written must be rebuilt
 - `recheck` before publishing, to drop posts that were deleted since collection
 - `export`, which writes the only folder meant to be shared: the report and aggregate tables with small counts hidden
 - An ethics review recorded at setup (`init --ethics`), and a retention period that every command enforces
@@ -192,7 +192,7 @@ Set these as environment variables for the sources you use: `BSKY_HANDLE` and `B
 
 ## Using it responsibly
 
-Read [references/ethics.md](skills/titus-scraper/references/ethics.md) before publishing. In short: lead with aggregates, name and quote public figures and organisations but not ordinary users, never publish the raw dataset, honour deletion requests with `purge`, run `recheck` before publishing, share only the `public/` folder that `export` writes, and follow each source's terms. YouTube items are deleted automatically 30 days after collection. Platform rules change often, so check each source's terms before each study and record the check in `sources.csv`.
+Read [references/ethics.md](skills/titus-scraper/references/ethics.md) before publishing. In short: lead with aggregates, name and quote public figures and organisations but not ordinary users, never publish the raw dataset, honour deletion requests with `purge`, run `recheck` before publishing, share only the `public/` folder that `export` writes, and follow each source's terms. YouTube items are deleted automatically 30 days after collection, and Guardian items after 24 hours. Platform rules change often, so check each source's terms before each study and record the check in `sources.csv`.
 
 ## Repository layout
 
