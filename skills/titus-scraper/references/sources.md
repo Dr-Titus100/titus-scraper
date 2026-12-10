@@ -42,7 +42,8 @@ Restricted sources need one more column, `approval_ref`, and none of them is in 
 |---|---|---|
 | `reddit` | Reddit's Responsible Builder Policy says research use needs approval through Reddit for Researchers | the approval's reference |
 | `youtube` | the YouTube API Services terms limit storage. The script deletes YouTube items 30 days after collection | who approved the use (an ethics board or a supervisor) |
-| `guardian` | the Guardian Open Platform terms (clause 6(g)) forbid text and data mining and require deleting content within 24 hours | the written licence from the Guardian that allows this study |
+| `youtube-metrics` | the YouTube Developer Policies (section III.E, item 8) forbid new or derived metrics from API data, and section L allows more only for audited developers YouTube has approved. Without this row the models skip YouTube items | YouTube's approval |
+| `guardian` | the Guardian Open Platform terms (clause 6(g)) forbid text and data mining, and say to delete or re-request content at least every 24 hours. The script deletes Guardian items 24 hours after collection | the written licence from the Guardian that allows this study |
 
 The script also carries `SITE_RULES`, a fixed list checked before every request and every redirect, whatever `sources.csv` says:
 
@@ -76,10 +77,10 @@ One rule is stricter than the standard. RFC 9309 merges all the groups for every
 
 | Source (`--platforms`) | What it gives | Limits | Access | Account format for `--type user` |
 |---|---|---|---|---|
-| Bluesky (`bluesky`) | keyword and hashtag search, author feeds with reposts kept apart | 100 posts a call. Search ranking affects coverage | app password: `BSKY_HANDLE`, `BSKY_APP_PASSWORD` | `name.bsky.social` |
+| Bluesky (`bluesky`) | keyword and hashtag search, author feeds with reposts kept apart | 100 posts a call. Search ranking affects coverage. Posts from accounts labelled `!no-unauthenticated` are skipped | app password: `BSKY_HANDLE`, `BSKY_APP_PASSWORD` | `name.bsky.social` |
 | Mastodon (`mastodon`) | public hashtag timelines from several servers, public account statuses (public visibility only) | 40 posts a call. Each server sees only what reaches it. Some servers require login for hashtag timelines and are skipped | none | `user@server` |
-| YouTube (`youtube`, restricted) | video search, comment threads, a channel's uploads | 100 `search.list` calls a day plus 10,000 units for other calls. Items are deleted 30 days after collection | API key: `YOUTUBE_API_KEY`, and `approval_ref` | `@handle` |
-| Reddit (`reddit`, restricted) | subreddit search, submissions and comments | about 100 queries a minute | research use needs Reddit for Researchers approval, named in `approval_ref` | username |
+| YouTube (`youtube`, restricted) | video search, comment threads, a channel's uploads | 100 `search.list` calls a day plus 10,000 units for other calls. Items are deleted 30 days after collection. The models skip its items unless `youtube-metrics` is approved | API key: `YOUTUBE_API_KEY`, and `approval_ref` | `@handle` |
+| Reddit (`reddit`, restricted) | subreddit search, submissions and comments | about 100 queries a minute. Reddit starts removing Data API access on 12 January 2027 and ends it in March 2027, and `collect` warns from 60 days before | research use needs Reddit for Researchers approval, named in `approval_ref` | username |
 | Threads (`threads`) | keyword search back to July 2023 | 2,200 queries a day | searching other people's posts needs Meta's approval of `threads_keyword_search` | `me`, or `handle:keyword` |
 | Instagram (`instagram`) | hashtag media from the last 24 hours, Business and Creator accounts | 30 hashtags per 7 days | Business or Creator account and Public Content Access review | username |
 
@@ -112,7 +113,7 @@ For each site it reads the sitemaps that robots.txt lists (news sitemaps first, 
 | Source | What it gives | Limits | Access |
 |---|---|---|---|
 | GDELT DOC 2.0 (`gdelt`) | headlines, URLs, outlets and dates from news sites worldwide | about the last 3 months, 250 a call, one call every 5 seconds or more | no key |
-| The Guardian (`guardian`, restricted) | full article text through the API, back to 1999 | its terms forbid text and data mining and require deleting content within 24 hours. Use only under a written licence | `GUARDIAN_API_KEY` and `approval_ref` |
+| The Guardian (`guardian`, restricted) | full article text through the API, back to 1999 | its terms forbid text and data mining, and say to delete or re-request content at least every 24 hours. The script deletes Guardian items 24 hours after collection. Use only under a written licence | `GUARDIAN_API_KEY` and `approval_ref` |
 | The New York Times (`nytimes`) | Article Search (`--nyt-mode search`) or the Archive API (`--nyt-mode archive`, every article of a month in one call): headline, abstract, lead paragraph, URL, date | NYT's FAQ has stated 5 calls a minute and 500 a day (check). The collector waits 12.5 seconds and stops at 500 | free key, `NYT_API_KEY`, and `approval_ref` (restricted). Metadata only. Pages and feeds are blocked. The API terms forbid commercial use, using the content to develop software or train AI, and giving cached data sets to anyone else, so NYT items stay out of the reading packet |
 | News sitemaps (`sitemaps`) | every URL a site lists for search engines, with headline and date in Google News sitemaps, and a headline read from the URL otherwise | reads up to `--max-sitemaps` files, newest first, skipping those last changed before the window | an approved `site:<domain>` row. robots.txt is checked for every sitemap |
 | Outlet feeds (`feeds --outlet NAME`) | an outlet's own RSS feed (npr) | recent items only | an approved `site:<domain>` row |

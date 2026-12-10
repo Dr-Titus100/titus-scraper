@@ -45,7 +45,7 @@ import urllib.parse
 import zlib
 from collections import Counter
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -127,8 +127,7 @@ def save_posts(posts: list[Post], data_dir, tag: str) -> Path | None:
 
 
 def load_posts(data_dir) -> pd.DataFrame:
-    expire_youtube(data_dir)
-    enforce_retention(data_dir)
+    expire(data_dir)
     files = sorted((Path(data_dir) / "raw").glob("*.parquet"))
     if not files:
         return pd.DataFrame(columns=COLUMNS)
@@ -807,10 +806,22 @@ class Bluesky(Collector):
     platform, needs = "bluesky", ("BSKY_HANDLE", "BSKY_APP_PASSWORD")
     PDS = "https://bsky.social/xrpc"
 
+    HIDE_LABEL = "!no-unauthenticated"
+
     def __init__(self):
         r = HTTP.post_json(f"{self.PDS}/com.atproto.server.createSession",
                            {"identifier": os.environ["BSKY_HANDLE"], "password": os.environ["BSKY_APP_PASSWORD"]})
         self.auth = {"Authorization": f"Bearer {r['accessJwt']}"}
+        self.opted_out: Counter = Counter()
+
+    def _hidden(self, p) -> bool:
+        """The author asked apps not to show their posts to logged-out viewers (the !no-unauthenticated
+        self-label, atproto.com/guides/labels). A study is not a logged-in viewer, so the post is skipped and counted."""
+        labels = list((p.get("author") or {}).get("labels") or []) + list(p.get("labels") or [])
+        if any(isinstance(l, dict) and l.get("val") == self.HIDE_LABEL for l in labels):
+            self.opted_out[self.HIDE_LABEL] += 1
+            return True
+        return False
 
     def _post(self, p, qtype, qval, endpoint) -> Post:
         rec, embed = p.get("record", {}), p.get("embed") or {}
@@ -835,7 +846,7 @@ class Bluesky(Collector):
         while len(out) < limit:
             q = {**params, "limit": 100, "sort": "latest", **({"cursor": cursor} if cursor else {})}
             data = get_json(f"{self.PDS}/app.bsky.feed.searchPosts", q, self.auth)
-            out += [self._post(p, qtype, qval, "app.bsky.feed.searchPosts") for p in data.get("posts", [])]
+            out += [self._post(p, qtype, qval, "app.bsky.feed.searchPosts") for p in data.get("posts", []) if not self._hidden(p)]
             cursor = data.get("cursor")
             if not cursor or not data.get("posts"):
                 break
@@ -853,6 +864,8 @@ class Bluesky(Collector):
             q = {"actor": handle, "limit": 100, "filter": "posts_with_replies", **({"cursor": cursor} if cursor else {})}
             data = get_json(f"{self.PDS}/app.bsky.feed.getAuthorFeed", q, self.auth)
             for i in data.get("feed", []):
+                if self._hidden(i["post"]):
+                    continue
                 p = self._post(i["post"], "user", handle, "app.bsky.feed.getAuthorFeed")
                 reason = i.get("reason") or {}
                 if reason:          # a repost: kept apart from the account's own words
@@ -1026,7 +1039,8 @@ class Reddit(Collector):
 
 class Threads(Collector):
     """keyword_search: 2,200 queries per rolling 24 h, posts since 5 Jul 2023.
-    Until Meta approves threads_keyword_search, it searches only your own posts."""
+    Until Meta approves threads_keyword_search, it searches only your own posts (Meta's keyword search
+    docs, checked 10 December 2026). Ask Meta for that permission before a study."""
     platform, needs = "threads", ("THREADS_ACCESS_TOKEN",)
     API = "https://graph.threads.com/v1.0"
     FIELDS = "id,text,media_type,media_url,permalink,timestamp,username,has_replies,is_quote_post,is_reply"
@@ -1179,7 +1193,7 @@ class Guardian(Collector):
                 out.append(Post(platform="news", post_id=r["id"], text=f"{f.get('headline', '')}\n{f.get('bodyText', '')}",
                                 created_at=to_utc_iso(r["webPublicationDate"]), url=r["webUrl"],
                                 author_handle="theguardian.com", author_name=f.get("byline", ""), kind="article",
-                                query_type=qtype, query_value=qval, source_endpoint="guardian search",
+                                query_type=qtype, query_value=qval, source_endpoint=GUARDIAN_ENDPOINT,
                                 fulltext_status="api" if f.get("bodyText") else "metadata-only"))
             if page >= data.get("pages", 1):
                 break
@@ -1976,6 +1990,40 @@ def ai_barred_mask(df: pd.DataFrame, data=None, include=()) -> pd.Series:
     return hold_reasons(df, data, include) != ""
 
 
+MODEL_SKIP_TEXT = {"terms": "their terms forbid AI use",
+                   "youtube": "YouTube's developer policies forbid new metrics from its data without YouTube's approval "
+                              "(approve youtube-metrics in sources.csv once YouTube has approved it)"}
+
+
+def model_skip(df: pd.DataFrame, data=None) -> pd.Series:
+    """Why an item stays out of the sentiment, emotion, stance, topic and entity models, or '' when it goes in.
+    - terms: the terms register says ai_use=forbidden
+    - youtube: a YouTube item, unless sources.csv approves youtube-metrics
+    Skipped items still count everywhere else."""
+    why = pd.Series("", index=df.index, dtype=object)
+    if not len(df):
+        return why
+    why[hold_reasons(df, data) == "terms"] = "terms"
+    if "platform" in df and (df["platform"] == "youtube").any() and not approval(load_registry(data) if data else None,
+                                                                                 "youtube-metrics")[0]:
+        why[(why == "") & (df["platform"] == "youtube")] = "youtube"
+    return why
+
+
+def readable_heads(heads: list, data=None, include=()) -> list:
+    """The main headlines with only the links Claude may read (hold_reason). A story whose every link is held
+    is left out. A story whose headline came from a held outlet takes the title of its first readable link."""
+    out = []
+    for h in heads:
+        links = [l for l in h.get("links", []) if not hold_reason(domain_of(l.get("url", "")), "", data, include)]
+        if not links:
+            continue
+        titles = {str(l.get("title", "")).lower() for l in links}
+        title = h["headline"] if str(h["headline"]).lower() in titles else links[0].get("title") or h["headline"]
+        out.append({**h, "links": links, "headline": title})
+    return out
+
+
 def _slug_title(url: str) -> str:
     """'https://site/news/police-reform-bill-passes-1234.html' -> 'police reform bill passes'."""
     seg = [x for x in urllib.parse.urlsplit(url).path.split("/") if x]
@@ -2639,9 +2687,15 @@ RESTRICTED = {
     "reddit": "Reddit's Responsible Builder Policy says research use needs approval through Reddit for Researchers. "
               "Put that approval's reference in approval_ref.",
     "youtube": "The YouTube API Services terms limit how long API data is stored, so the skill deletes YouTube items "
-               "30 days after collection. Put the name of whoever approved this use (an ethics board or a supervisor) in approval_ref.",
-    "guardian": "The Guardian Open Platform terms (clause 6(g)) forbid text and data mining and require deleting content "
-                "within 24 hours. Use it only under a written licence from the Guardian that allows this study, named in approval_ref.",
+               "30 days after collection. Put the name of whoever approved this use (an ethics board or a supervisor) in approval_ref. "
+               "The sentiment, emotion, stance, topic and entity models skip YouTube items unless youtube-metrics is approved too.",
+    "youtube-metrics": "The YouTube Developer Policies (section III.E, item 8) forbid using API data to create new or derived "
+                       "data or metrics, and section L allows more only for audited developers whose request YouTube has "
+                       "approved. Approve this row only with that approval from YouTube, and put its reference in approval_ref. "
+                       "Without it, the sentiment, emotion, stance, topic and entity models skip YouTube items. They still count.",
+    "guardian": "The Guardian Open Platform terms (clause 6(g)) forbid text and data mining, and say to delete or re-request "
+                "the content at least every 24 hours, so the skill deletes Guardian items 24 hours after collection. Use it only "
+                "under a written licence from the Guardian that allows this study, named in approval_ref.",
     "nytimes": "The NYT API terms (section 1(e)) forbid commercial use, using the content to develop software or train an AI "
                "system, and giving cached data sets to anyone else. NYT items stay out of what Claude reads. Name whoever "
                "approved this use (an ethics board or a supervisor) in approval_ref.",
@@ -3616,6 +3670,8 @@ def make_sheets(df, tasks: list[str], n: int, folder: Path, seed: int = 42) -> d
     folder.mkdir(parents=True, exist_ok=True)
     rng = random.Random(seed)
     first = TASKS[tasks[0]][0]
+    if first and first in df:
+        df = df[df[first].notna()]          # items model_skip kept out have no label to check
     strat = ["platform"] + ([first] if first and first in df else [])
     groups = list(df.groupby(strat, dropna=False))
     base = max(1, n // max(1, len(groups)))
@@ -5394,6 +5450,9 @@ SOURCE_REGISTRY = {
                  "notes": "No single database. Each server sees what its users follow. Some servers require login for hashtag timelines."},
     "youtube": {"docs": "https://developers.google.com/youtube/v3", "terms": "https://developers.google.com/youtube/terms/developer-policies",
                 "notes": "Restricted. Quota-limited search. Items are deleted 30 days after collection. " + RESTRICTED["youtube"]},
+    "youtube-metrics": {"docs": "https://developers.google.com/youtube/terms/derived-metrics-policy",
+                        "terms": "https://developers.google.com/youtube/terms/developer-policies",
+                        "notes": "Restricted. " + RESTRICTED["youtube-metrics"]},
     "reddit": {"docs": "https://www.reddit.com/dev/api/", "terms": "https://redditinc.com/policies/data-api-terms",
                "notes": "Restricted. " + RESTRICTED["reddit"]},
     "threads": {"docs": "https://developers.facebook.com/docs/threads", "terms": "https://developers.facebook.com/terms",
@@ -5557,6 +5616,8 @@ def cmd_init(a):
     wanted = plats + [f"site:{x.strip().lower().removeprefix('www.')}" for x in sites if x.strip()]
     if "mastodon" in plats:
         wanted += [f"mastodon:{s}" for s in Mastodon(getattr(a, "mastodon_server", None)).servers]
+    if "youtube" in plats:
+        wanted.append("youtube-metrics")
     wanted += [f"fulltext:{x.strip().lower().removeprefix('www.')}" for x in (a.fulltext or []) if x.strip()]
     wanted += [f"video:{x.strip().lower().removeprefix('www.')}" for x in (getattr(a, "video", None) or []) if x.strip()]
     old = {} if a.force else (load_registry(data) or {})
@@ -5790,6 +5851,31 @@ def plan_source(name: str, a, reg) -> dict:
     return p
 
 
+# Dated API routes: collect warns from 60 days before each date. Move the code on before the date.
+API_DEADLINES = [
+    ("instagram", "2028-07-29", "Meta retires Graph API v25.0, the version the Instagram collector calls",
+     "Move API in the Instagram collector to a newer version."),
+    ("reddit", "2027-01-12", "Reddit starts removing Data API access for apps that have not registered on its Developer "
+     "Platform (Reddit's r/redditdev post of 30 September 2026)", "Apply through Reddit for Researchers to keep access."),
+    ("reddit", "2027-03-01", "Reddit ends public Data API access in March 2027 (the same post)",
+     "Apply through Reddit for Researchers to keep access."),
+]
+DEADLINE_WARN_DAYS = 60
+
+
+def deadline_warnings(names, today: date | None = None) -> list[str]:
+    """One warning for each dated API route of these sources whose date is within DEADLINE_WARN_DAYS or past."""
+    today = today or datetime.now(timezone.utc).date()
+    out = []
+    for plat, day, what, todo in API_DEADLINES:
+        d = date.fromisoformat(day)
+        left = (d - today).days
+        if plat in names and left <= DEADLINE_WARN_DAYS:
+            out.append(f"{plat}: {what}, on {d.day} {d:%B %Y}. "
+                       + ("That date has passed. " if left < 0 else f"That is {left} days away. ") + todo)
+    return out
+
+
 def cmd_collect(a):
     q, data = query_of(a), Path(a.data)
     data.mkdir(parents=True, exist_ok=True)
@@ -5811,6 +5897,8 @@ def cmd_collect(a):
                          "an outlet, and say why with --public-figure, for example --public-figure \"member of parliament\" or "
                          "--public-figure \"official account of the Ghana Police Service\". Never study a private person's account.")
     plans = {n: plan_source(n, a, reg) for n in names}
+    for w in deadline_warnings(names):
+        log.warning(w)
     if a.dry_run:
         print("Dry run: nothing was requested.\n")
         for n, p in plans.items():
@@ -5830,7 +5918,7 @@ def cmd_collect(a):
     require_ethics(data, "collect")
     HTTP.keep_raw = bool(a.keep_raw)
     HTTP.site_budget = a.max_requests_per_site
-    expire_youtube(data)
+    expire(data)
     # --max-posts: one budget for all sources, shared evenly among the ones that can run
     budget = a.max_posts if getattr(a, "max_posts", None) and a.max_posts > 0 else None
     runnable = [n for n in names if plans[n]["ok"] and not [k for k in COLLECTORS[n].needs if not os.environ.get(k)]]
@@ -6002,6 +6090,7 @@ def cmd_analyze(a):
     q, df, steps, det, out = _clean_and_audit(a)
     if df.empty:
         raise SystemExit("No posts left after cleaning. Check the query, the window, audit.md and the manifest.")
+    df = df.reset_index(drop=True)
     qwords = query_stopwords(a.value, (a.alias or []) + (a.counter or []))
     meta = {"type": a.type, "value": a.value, "label": q.label(), "aliases": a.alias or [], "counter": a.counter or [], "exclude": a.exclude or [],
             "variants": q.variant_table(), "query_tags": q.hashtags() + q.counter_tags(),
@@ -6027,15 +6116,22 @@ def cmd_analyze(a):
     if nb:
         pd.DataFrame(nb).to_csv(out / "hashtag_neighbours.csv", index=False)
     (out / "descriptives.json").write_text(json.dumps(descriptives(df, det["reposts"]), indent=2, default=str))
-    if not a.lexical_only:
+    skip = model_skip(df, a.data)          # items whose terms or platform rules keep them out of the models
+    mdf = df[skip == ""]
+    meta["model_skipped"] = {k: int(v) for k, v in skip[skip != ""].value_counts().items()}
+    for k, n in meta["model_skipped"].items():
+        meta["notes"].append(f"{n:,} items skipped the sentiment, emotion, stance, topic and entity models because "
+                             f"{MODEL_SKIP_TEXT[k]}. They still count everywhere else.")
+    on = lambda res: res.set_axis(mdf.index)
+    if not a.lexical_only and len(mdf):
         parts = [df]
         if have("transformers"):
-            parts += [sentiment(df), emotion(df)]
+            parts += [on(sentiment(mdf)), on(emotion(mdf))]
             meta["sentiment_method"] = MODELS["sentiment"]
             if a.type != "user" and not a.skip_stance:
-                parts.append(stance(df, a.stance_target or a.value))
+                parts.append(on(stance(mdf, a.stance_target or a.value)))
         elif have("vaderSentiment"):
-            parts.append(sentiment_vader(df))
+            parts.append(on(sentiment_vader(mdf)))
             meta["sentiment_method"] = "VADER (transformers not installed)"
             meta["notes"].append("Emotion and stance need transformers, so they did not run.")
         else:
@@ -6043,20 +6139,21 @@ def cmd_analyze(a):
         df = pd.concat(parts, axis=1)
         if have("spacy"):
             try:
-                ents = entities(df)
+                ents = entities(mdf)
                 if len(ents):
                     ents.groupby(["entity", "type"]).size().sort_values(ascending=False).head(200).to_csv(out / "top_entities.csv")
             except OSError:
                 meta["notes"].append("spaCy model en_core_web_sm is not installed: python -m spacy download en_core_web_sm")
-        if not a.skip_topics and len(df) >= 200 and have("bertopic"):
-            tm, ids, over_time = topics(df)
-            df["topic"] = ids
-            tm.get_topic_info().to_csv(out / "topics.csv", index=False)
+        if not a.skip_topics and len(mdf) >= 200 and have("bertopic"):
+            tm, ids, over_time = topics(mdf)
+            df["topic"] = pd.Series(ids, index=mdf.index)
+            info = tm.get_topic_info()          # without Representative_Docs: whole posts belong in the reading packet only
+            info.drop(columns=[c for c in info.columns if c.lower().startswith("representative_doc")]).to_csv(out / "topics.csv", index=False)
             over_time.to_csv(out / "topics_over_time.csv", index=False)
-    if not a.skip_topics:
-        nmf = nmf_topics(df, qwords)
+    if not a.skip_topics and len(mdf):
+        nmf = nmf_topics(mdf, qwords)
         if nmf:
-            df["topic_nmf"] = nmf["ids"]
+            df["topic_nmf"] = pd.Series(nmf["ids"], index=mdf.index)
             nmf["table"].to_csv(out / "topics_nmf.csv", index=False)
             meta.update(nmf_k=nmf["k"], nmf_stability=nmf["stability"])
     (out / "keyness.json").write_text(json.dumps(keyness(df, qwords), indent=2))
@@ -6064,7 +6161,8 @@ def cmd_analyze(a):
     if len(rb):
         rb.to_csv(out / "robustness.csv", index=False)
     summary = {"posts": len(df), "by_platform": df["platform"].value_counts().to_dict(),
-               "main_headlines": [{k: h[k] for k in ("headline", "outlets", "items", "first")} for h in heads[:10]],
+               "main_headlines": [{k: h[k] for k in ("headline", "outlets", "items", "first")} for h in readable_heads(heads, a.data)[:10]],
+               "model_skipped": meta["model_skipped"],
                "news_items": int(is_news(df).sum()), "blog_items": int(is_blog(df).sum()),
                "news_outlets": int(sl.loc[sl["type"] == "news", "domain"].nunique()) if len(sl) else 0,
                "news_countries": sorted(set(sl["country"]) - {""}) if len(sl) else [],
@@ -6150,9 +6248,7 @@ def cmd_digest(a):
                   + ", ".join(refs[:12]) + ". Quote them only briefly, and always with the link.", ""]
 
     heads = json.loads((out / "headlines.json").read_text()) if (out / "headlines.json").exists() else []
-    for h in heads:
-        h["links"] = [l for l in h.get("links", []) if not hold_reason(domain_of(l.get("url", "")), "", a.data, include)]
-    heads = [h for h in heads if h["links"]]
+    heads = readable_heads(heads, a.data, include)
     if heads:
         lines += ["## 0. Main headlines", "", "The stories most outlets ran. Each one is a group of near-identical headlines.", ""]
         for h in heads:
@@ -6201,7 +6297,7 @@ def cmd_digest(a):
         names = pd.read_csv(out / "topics.csv").set_index("Topic")["Name"].to_dict()
         lines += ["## 4. Topics found by the model", ""]
         for t, g in df[df["topic"] != -1].groupby("topic"):
-            lines += [f"### Topic {t}: {names.get(t, '')} ({len(g):,} posts)", ""] + [line(r) for r in sample(g, 6).itertuples()] + [""]
+            lines += [f"### Topic {int(t)}: {names.get(int(t), '')} ({len(g):,} posts)", ""] + [line(r) for r in sample(g, 6).itertuples()] + [""]
 
     path = out / "reading_packet.md"
     path.write_text("\n".join(lines), encoding="utf-8")
@@ -6360,10 +6456,11 @@ def _purge_derived(data: Path, uids: set, urls: set, platforms: set) -> list[str
 
 
 def purge_rows(data, platform: str | None = None, older_than_days: int = 30, author: str | None = None, record: bool = True,
-               posts: set | None = None, every_platform: bool = False) -> int:
-    """Deletes stored items: one platform's items collected N or more days ago, every item by one author, or
-    the posts named as (platform, post_id). Rewrites the raw files, carries the deletion into every derived
-    file (_purge_derived), logs the purge in the manifest and returns how many rows went."""
+               posts: set | None = None, every_platform: bool = False, endpoint: str | None = None) -> int:
+    """Deletes stored items: one platform's items collected N or more days ago, one source endpoint's items
+    (endpoint), every item by one author, or the posts named as (platform, post_id). Rewrites the raw files,
+    carries the deletion into the derived tables, packets and caches (_purge_derived), logs the purge in the
+    manifest and returns how many rows went. Reports and blog drafts already written are not touched."""
     data, now, removed = Path(data), datetime.now(timezone.utc), 0
     uids, urls, plats = set(), set(), set()
     posts = {f"{p}:{i}" for p, i in (posts or set())}
@@ -6377,6 +6474,8 @@ def purge_rows(data, platform: str | None = None, older_than_days: int = 30, aut
             drop |= (d["platform"] == platform) & ((now - coll).dt.days >= older_than_days)
         if every_platform:
             drop |= (now - coll).dt.days >= older_than_days
+        if endpoint and "source_endpoint" in d:
+            drop |= (d["source_endpoint"] == endpoint) & ((now - coll).dt.days >= older_than_days)
         if author:
             who = author.lstrip("@").lower()
             cols = [c for c in ("author_handle", "author_id") if c in d]
@@ -6395,7 +6494,8 @@ def purge_rows(data, platform: str | None = None, older_than_days: int = 30, aut
             else:
                 f.unlink()
     raw_resp = data / "raw_responses"
-    for folder in ([raw_resp / platform] if platform else []) + (sorted(raw_resp.glob("*")) if every_platform else []):
+    for folder in (([raw_resp / platform] if platform else []) + ([raw_resp / "guardian"] if endpoint == GUARDIAN_ENDPOINT else [])
+                   + (sorted(raw_resp.glob("*")) if every_platform else [])):
         for f in (folder.glob("*.gz") if folder.is_dir() else []):
             if (now - datetime.fromtimestamp(f.stat().st_mtime, timezone.utc)).days >= older_than_days:
                 f.unlink()
@@ -6407,15 +6507,16 @@ def purge_rows(data, platform: str | None = None, older_than_days: int = 30, aut
     if removed or record:
         with (data / "manifest.jsonl").open("a") as fh:
             fh.write(json.dumps({"platform": "purge", "status": "ok", "rows": removed, "search_strings": [], "error": "",
-                                 "detail": f"platform={platform or ('every' if every_platform else '')} older_than_days={older_than_days} "
+                                 "detail": f"platform={platform or ('every' if every_platform else '')} endpoint={endpoint or ''} older_than_days={older_than_days} "
                                            f"author={'given' if author else ''} posts={len(posts)}", "derived_files": changed,
                                  "started": now.isoformat()}) + "\n")
     return removed
 
 
 def expire(data) -> None:
-    """Deletes what has outlived its storage limit: YouTube items after 30 days, and every item after the
-    study's retention period."""
+    """Deletes what has outlived its storage limit: Guardian items after 24 hours, YouTube items after 30 days,
+    and every item after the study's retention period."""
+    expire_guardian(data)
     expire_youtube(data)
     enforce_retention(data)
 
@@ -6471,6 +6572,21 @@ def enforce_retention(data) -> int:
     return n
 
 
+GUARDIAN_ENDPOINT = "guardian search"
+
+
+def expire_guardian(data) -> int:
+    """Deletes Guardian Open Platform items 24 hours after collection. Its terms say to delete or re-request the
+    content at least every 24 hours. Run collect again to get them back for another day."""
+    if not (Path(data) / "raw").exists():
+        return 0
+    n = purge_rows(data, older_than_days=1, record=False, endpoint=GUARDIAN_ENDPOINT)
+    if n:
+        log.warning("Deleted %d Guardian items collected 24 or more hours ago (the Guardian's 24-hour rule). Collect again "
+                    "to refresh them, then rerun analyze and report.", n)
+    return n
+
+
 def expire_youtube(data) -> int:
     """Deletes YouTube items collected 30 or more days ago (the YouTube API storage rule). collect and
     every command that loads the posts run it first, so expired items never reach an analysis."""
@@ -6490,8 +6606,13 @@ def cmd_purge(a):
     if not (a.platform or a.author):
         raise SystemExit("Pass --platform with --older-than-days, or --author.")
     removed = purge_rows(a.data, a.platform, a.older_than_days, a.author)
+    written = [str(p) for p in sorted((Path(a.data) / "outputs").glob("*"))
+               if p.suffix.lower() in (".pdf", ".html", ".docx", ".tex") or p.name.startswith("blog")]
     print(json.dumps({"removed": removed, "next": "rerun audit, analyze and digest, check the blog post for quotes of the removed "
-                                                   "items, then rerun report"}, indent=2))
+                                                   "items, then rerun report",
+                      "not_changed": written,
+                      "note": "purge does not edit or delete reports or blog drafts already written. They may still quote the "
+                              "removed items. Rebuild them, and delete the old copies and any copy you shared."}, indent=2))
 
 
 def post_exists(platform: str, post_id: str, url: str) -> bool | None:
@@ -6726,6 +6847,21 @@ def _selftest_policy(tmp: Path):
     assert outlet_signals("www.nation.africa")["reference"] and hold_reason("nation.africa") == "robots"
     assert hold_reason("fosstodon.org", "mastodon") == "mastodon" and hold_reason("fosstodon.org", "mastodon", include=("mastodon",)) == ""
     assert hold_reason("mastodon.social", "mastodon", include=("mastodon",)) == "claude", "its robots.txt blocks ClaudeBot"
+    sk = pd.DataFrame({"url": ["https://www.ft.com/a", "https://www.youtube.com/watch?v=1", "https://x.example/b"],
+                       "platform": ["news", "youtube", "news"]})
+    mdir = tmp / "models"
+    _approve_for_test(mdir, ["youtube"], "IRB-1")
+    assert model_skip(sk, mdir).tolist() == ["terms", "youtube", ""], model_skip(sk, mdir).tolist()
+    _approve_for_test(mdir, ["youtube", "youtube-metrics"], "YouTube audit 123")
+    assert model_skip(sk, mdir).tolist() == ["terms", "", ""]
+    hh = [{"headline": "FT story", "links": [{"title": "FT story", "url": "https://www.ft.com/x"},
+                                              {"title": "Same story elsewhere", "url": "https://x.example/y"}]},
+          {"headline": "Only FT", "links": [{"title": "Only FT", "url": "https://www.ft.com/z"}]}]
+    rh = readable_heads(hh)
+    assert len(rh) == 1 and rh[0]["headline"] == "Same story elsewhere" and len(rh[0]["links"]) == 1, rh
+    assert deadline_warnings(["reddit"], date(2026, 12, 10)) and not deadline_warnings(["reddit"], date(2026, 9, 1))
+    assert not deadline_warnings(["instagram"], date(2026, 12, 10)) and deadline_warnings(["instagram"], date(2028, 6, 1))
+    assert "passed" in deadline_warnings(["reddit"], date(2027, 4, 1))[-1]
     assert Mastodon.opt_out({"visibility": "unlisted"}) == "visibility unlisted" and not Mastodon.opt_out({"visibility": "public"})
     assert "mstdn.social" not in Mastodon.SERVERS
     assert "nytimes" in RESTRICTED and "nytimes" not in DEFAULT_PLATFORMS.split(",")
@@ -6907,6 +7043,34 @@ def _selftest_limits(tmp: Path):
             raise AssertionError("an account that opted out was read")
         except NotImplementedError as e:
             assert "opted out" in str(e) and mc.opted_out["noindex"] == 1
+        # Bluesky: posts by accounts with the !no-unauthenticated label are skipped and counted
+        hid = {"uri": "at://did:plc:h/app.bsky.feed.post/1", "record": {"text": "#BLM hidden", "createdAt": "2026-01-05T00:00:00Z"},
+               "author": {"handle": "h.example", "did": "did:plc:h", "labels": [{"val": "!no-unauthenticated"}]}}
+        vis = {"uri": "at://did:plc:v/app.bsky.feed.post/2", "record": {"text": "#BLM shown", "createdAt": "2026-01-05T00:00:00Z"},
+               "author": {"handle": "v.example", "did": "did:plc:v"}}
+        HTTP = Http(transport=FakeWeb({"https://bsky.social/xrpc/com.atproto.server.createSession": (200, {}, {"accessJwt": "t"}),
+                                       "https://bsky.social/xrpc/app.bsky.feed.searchPosts": (200, {}, {"posts": [hid, vis]})}),
+                    min_interval=0)
+        env_saved = {k: os.environ.get(k) for k in Bluesky.needs}
+        os.environ.update(BSKY_HANDLE="selftest.example", BSKY_APP_PASSWORD="selftest")
+        try:
+            bc = Bluesky()
+            got = bc.hashtag(["BLM"], "2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z", 10)
+        finally:
+            for k, v in env_saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        assert [p.post_id for p in got] == [vis["uri"]] and bc.opted_out["!no-unauthenticated"] == 1
+        # news: a guessed /feed or /rss that robots.txt forbids is never requested
+        ROBOTS.clear()
+        fw = FakeWeb({"https://g.example/robots.txt": (200, {}, "User-agent: *\nDisallow: /feed\nDisallow: /rss\n"),
+                      "https://g.example/": (200, {"Content-Type": "text/html"}, "<html><body>No feed links here</body></html>")})
+        HTTP = Http(transport=fw, min_interval=0)
+        got, why = News(None, sites=["g.example"])._feeds("g.example", "2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z")
+        assert got == [] and not [u for u in fw.calls if u.endswith(("/feed", "/rss"))], fw.calls
+        ROBOTS.clear()
 
         # purge reaches derived files, and report and digest wait for analyze
         pdir = tmp / "purge"
@@ -7040,6 +7204,14 @@ def _selftest_optouts(tmp: Path):
     assert not any("old2" in str(pd.read_parquet(f)["post_id"].tolist()) for f in (tmp / "raw").glob("*.parquet"))
     last = json.loads((tmp / "manifest.jsonl").read_text().splitlines()[-1])
     assert last["platform"] == "purge" and "every" in last["detail"], last
+    day_old = (datetime.now(timezone.utc) - timedelta(hours=25)).isoformat()
+    save_posts([Post("news", "g1", "a Guardian article", "2026-01-03T00:00:00+00:00", collected_at=day_old,
+                     url="https://www.theguardian.com/a", source_endpoint=GUARDIAN_ENDPOINT),
+                Post("news", "n1", "another article", "2026-01-03T00:00:00+00:00", collected_at=day_old,
+                     url="https://n.example/a")], tmp, "gu")
+    assert expire_guardian(tmp) == 1
+    ids = [i for f in (tmp / "raw").glob("*.parquet") for i in pd.read_parquet(f)["post_id"]]
+    assert "g1" not in ids and "n1" in ids, ids
 
 
 def _selftest_units(tmp: Path):
