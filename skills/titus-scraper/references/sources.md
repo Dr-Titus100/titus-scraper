@@ -42,10 +42,17 @@ The script also carries `SITE_RULES`, a fixed list checked before every request 
 | theguardian.com | blocked, feeds included. The Guardian API is the restricted `guardian` source |
 | medium.com, ghanaweb.com, myjoyonline.com | headlines only: titles and short summaries from feeds and sitemaps, never the article page or the full feed text |
 | threads.com, threads.net, instagram.com | blocked: their robots.txt disallows every bot without its own rules, and Meta's Automated Data Collection Terms bar automated collection without Meta's written permission. The Threads API (graph.threads.com) and the Instagram API (graph.facebook.com) stay open as the `threads` and `instagram` sources |
+| nypost.com, dw.com, thestar.com.my | blocked: their robots.txt says collecting or scraping their content by automated means is prohibited without written permission |
+| thetimes.co.uk | blocked: its robots.txt disallows every bot without its own rules |
+| x.com, twitter.com, linkedin.com, facebook.com, tiktok.com | blocked: their robots.txt or terms bar automated collection. The collectors for these platforms are closed too, and this stops a `--site`, `--feed` or `--sitemap` from reaching them. graph.facebook.com stays open for the `instagram` source |
+| ft.com, smh.com.au, theage.com.au, nzherald.co.nz | headlines only: their robots.txt bans any use of their content for machine learning or AI. The terms register marks them `ai_use=forbidden`, so their items stay out of the reading packet |
+| chinadaily.com.cn | headlines only: its site says its content may not be republished or used in any form without written authorization. Also `ai_use=forbidden` |
 
 Each entry has its reason and the date it was added. Change one only after reading that site's current terms.
 
-robots.txt is read as RFC 9309 sets out (with the protego parser). A 404 means the site has no rules. A 401, 403 or 429 answer, a server error or a network failure means the site counts as closed for the run, because its rules can't be read. Each redirect is checked against `SITE_RULES` and robots.txt before it is followed, up to 5 in a row.
+robots.txt is read as RFC 9309 sets out (with the protego parser). A 404 or 410 answer means the site has no rules. Any other error (401, 403, 429, 451, a server error, more than 5 redirects or a network failure) means the site counts as closed for the run, because its rules can't be read. So does an HTML page served in place of robots.txt, such as a block or challenge page. Each redirect is checked against `SITE_RULES` and robots.txt before it is followed, up to 5 in a row.
+
+One rule is stricter than the standard. RFC 9309 merges all the groups for every bot (`User-agent: *`), and a tie between `Allow` and `Disallow` goes to `Allow`. Some sites behind a CDN end up with two such groups, the CDN's saying `Allow: /` and the site's own saying `Disallow: /`, which the standard reads as open. The script also asks each `*` group on its own, and refuses a URL that any of them disallows, unless the file has a group for `titus-scraper` itself.
 
 ## Social platforms
 
@@ -88,9 +95,9 @@ For each site it reads the sitemaps that robots.txt lists (news sitemaps first, 
 |---|---|---|---|
 | GDELT DOC 2.0 (`gdelt`) | headlines, URLs, outlets and dates from news sites worldwide | about the last 3 months, 250 a call, one call every 5 seconds or more | no key |
 | The Guardian (`guardian`, restricted) | full article text through the API, back to 1999 | its terms forbid text and data mining and require deleting content within 24 hours. Use only under a written licence | `GUARDIAN_API_KEY` and `approval_ref` |
-| The New York Times (`nytimes`) | Article Search (`--nyt-mode search`) or the Archive API (`--nyt-mode archive`, every article of a month in one call): headline, abstract, lead paragraph, URL, date | NYT's FAQ has stated 5 calls a minute and 500 a day (check). The collector waits 12.5 seconds and stops at 500 | free key, `NYT_API_KEY`. Metadata only. Pages and feeds are blocked |
+| The New York Times (`nytimes`) | Article Search (`--nyt-mode search`) or the Archive API (`--nyt-mode archive`, every article of a month in one call): headline, abstract, lead paragraph, URL, date | NYT's FAQ has stated 5 calls a minute and 500 a day (check). The collector waits 12.5 seconds and stops at 500 | free key, `NYT_API_KEY`, and `approval_ref` (restricted). Metadata only. Pages and feeds are blocked. The API terms forbid commercial use, using the content to develop software or train AI, and giving cached data sets to anyone else, so NYT items stay out of the reading packet |
 | News sitemaps (`sitemaps`) | every URL a site lists for search engines, with headline and date in Google News sitemaps, and a headline read from the URL otherwise | reads up to `--max-sitemaps` files, newest first, skipping those last changed before the window | an approved `site:<domain>` row. robots.txt is checked for every sitemap |
-| Outlet feeds (`feeds --outlet NAME`) | an outlet's own RSS feed (npr, pbs) | recent items only | an approved `site:<domain>` row |
+| Outlet feeds (`feeds --outlet NAME`) | an outlet's own RSS feed (npr) | recent items only | an approved `site:<domain>` row |
 | Blogs, Substack (`feeds --feed URL`) | the site's own feed (`/feed`, `medium.com/feed/@author`) | recent items, often 10 to 100. Medium items keep the title and a short summary only | an approved `site:<domain>` row |
 
 The Google News search routes (`--site` for feeds, `--google-news`) were removed, because Google News is blocked. Report coverage by outlet so readers can see the mix.
@@ -126,7 +133,7 @@ Medium tag feeds (`medium.com/feed/tag/<tag>`) and WordPress.com tag feeds (`wor
 | YouTube | `YOUTUBE_API_KEY` | Google Cloud Console: enable YouTube Data API v3, then create an API key |
 | The Guardian | `GUARDIAN_API_KEY` | open-platform.theguardian.com/access |
 | The New York Times | `NYT_API_KEY` | developer.nytimes.com: create an app with Article Search and Archive |
-| Reddit | `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET`, `REDDIT_USER_AGENT` | reddit.com/prefs/apps, plus Reddit for Researchers approval (restricted) |
+| Reddit | `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET`, `REDDIT_USER_AGENT` (required, in Reddit's form `<platform>:<app id>:<version> (by /u/<username>)`) | reddit.com/prefs/apps, plus Reddit for Researchers approval (restricted) |
 | Threads | `THREADS_ACCESS_TOKEN` | a Meta app with `threads_keyword_search` approval |
 | Instagram | `IG_USER_ID`, `IG_ACCESS_TOKEN` | a Business or Creator account and Public Content Access approval |
 

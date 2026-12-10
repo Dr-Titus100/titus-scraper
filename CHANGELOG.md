@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+Compliance fixes from two outside reviews, part 1 of 3.
+
+- robots.txt: a site whose file has two groups for every bot (`User-agent: *`), one saying `Allow: /` and the other `Disallow: /`, is now closed. The standard merges the groups and lets `Allow` win the tie, so such files read as open. The script now asks each `*` group on its own as well, unless the file has a group for `titus-scraper`. The reviewers found this layout on nation.africa and monitor.co.ug (Cloudflare's group plus the site's own). Their live files no longer have the site's group, so both stay open for now.
+- robots.txt: a 451 answer, more than 5 redirects, or an HTML page in place of the file (a block or challenge page) now closes the site. Only a 404 or 410 means the site has no rules.
+- The blocked list (`SITE_RULES`) gains nypost.com, dw.com and thestar.com.my, whose robots.txt bans automated collection without written permission, and thetimes.co.uk, whose robots.txt disallows every bot. It also gains x.com, twitter.com, linkedin.com, facebook.com and tiktok.com. Their collectors were already closed, and the new entries stop a `--site`, `--feed` or `--sitemap` from reaching them. graph.facebook.com is listed as `api`, so the `instagram` source still works.
+- ft.com, smh.com.au, theage.com.au and nzherald.co.nz are headlines only, and `ai_use=forbidden` in the terms register, because their robots.txt bans any use of their content for machine learning or AI. China Daily gets the same treatment, because its site bars any use without written authorization. Their items count in the numbers and stay out of the reading packet.
+- NYT: the API terms (section 1(e)) forbid commercial use, using the content to develop software or train AI, and giving cached data sets to anyone else. `nytimes` is now restricted (it needs `approval_ref`), it is no longer a default source, and NYT items stay out of the reading packet (`ai_use=forbidden`).
+- The video check refuses a stream that points to more than 8 playlists, since it can't check all of it. Before, it stopped looking after 8 and passed the stream.
+- The `instagram` source moves from Graph API v21.0, which Meta retires on 21 January 2027, to v25.0, which Meta keeps until 29 July 2028. It hasn't been tested against a live account.
+- Reddit: the search window now follows `--since` (day, week, month, year or all time). Before, it was always the past year, so older posts were silently dropped. `REDDIT_USER_AGENT` is now required, in the form Reddit asks for.
+- Retention: digest, report, export, compare, videos and the validation commands now delete expired items before they start, and stop if anything was deleted until analyze runs again. Before, only commands that loaded the raw posts did this.
+- The PBS feed is gone (pbs.org refuses robots.txt, so it could never be read). observer.gm becomes thepoint.gm (The Point) and herald.co.zw becomes heraldonline.co.zw, where it now redirects. newsday.co.tt is gone, since the domain no longer resolves.
+- The comment above `SITE_RULES` no longer says every collector goes through `Http`. Reddit (PRAW) and ffmpeg don't.
+- The self-test checks the conflicting `*` groups, the 451, redirect-loop and HTML cases, the new blocked and headlines-only sites, the AI flag for NYT and the FT, the stream limit, the Reddit window and the retention check.
+
+Other changes.
+
 - The hashtag network map shows how often two hashtags are used together. A line's width grows with the number of posts that use both, from thin for the rarest pair on the map to thick for the most common, on a square-root scale so a few very common pairs don't flatten the rest. Strong links are drawn on top in a darker grey, and a key in the corner gives the post counts behind three line widths. Before, all lines looked about the same.
 - The explanation under the map says what the line widths mean, gives the range of post counts and names the three pairs used together most often. The captions say thicker lines mean more posts use both.
 - The word network of `--network post` gets the same line widths and key. Its explanation already said thicker lines meant more posts, but every line had the same width. Its lines stay thinner and lighter than the hashtag map's, since it has more of them.

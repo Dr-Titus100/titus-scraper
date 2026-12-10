@@ -188,7 +188,7 @@ With Claude, ask in plain words, such as "I need 100 posts" or "get about 2,000 
 
 ## Keys
 
-Set these as environment variables for the sources you use: `BSKY_HANDLE` and `BSKY_APP_PASSWORD`, `YOUTUBE_API_KEY`, `GUARDIAN_API_KEY`, `NYT_API_KEY`, `REDDIT_CLIENT_ID` and `REDDIT_CLIENT_SECRET`, `THREADS_ACCESS_TOKEN`, `IG_USER_ID` and `IG_ACCESS_TOKEN`. Mastodon, GDELT, feeds and sitemaps need none. Every source, with a key or without, also needs its approval in `sources.csv`. `python skills/titus-scraper/scripts/titus_scraper.py check` shows which sources are ready.
+Set these as environment variables for the sources you use: `BSKY_HANDLE` and `BSKY_APP_PASSWORD`, `YOUTUBE_API_KEY`, `GUARDIAN_API_KEY`, `NYT_API_KEY`, `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET` and `REDDIT_USER_AGENT` (in Reddit's form `<platform>:<app id>:<version> (by /u/<username>)`), `THREADS_ACCESS_TOKEN`, `IG_USER_ID` and `IG_ACCESS_TOKEN`. Mastodon, GDELT, feeds and sitemaps need none. Every source, with a key or without, also needs its approval in `sources.csv`. `python skills/titus-scraper/scripts/titus_scraper.py check` shows which sources are ready.
 
 ## Using it responsibly
 

@@ -283,8 +283,10 @@ class Blocked(HTTPError):
         self.status, self.url, self.body, self.why, self.kind = 0, url, why, why, kind
 
 
-# Sites the skill never reads, or reads only for headlines, whatever the study. Every collector sends its
-# requests through Http, and Http checks this table before each request and after each redirect.
+# Sites the skill never reads, or reads only for headlines, whatever the study. Http checks this table before
+# each request and after each redirect. Every collector sends its requests through Http except two: Reddit,
+# whose PRAW library makes its own calls to Reddit's API, and ffmpeg, which fetches the video streams that
+# stream_refusal has checked.
 # Each entry gives the level, the reason and the date of the review that added it.
 #   block      no request at all, not even robots.txt
 #   headlines  titles and short summaries from feeds and sitemaps only: never the article page, never full feed text
@@ -298,8 +300,8 @@ SITE_RULES = {
     "bbc.com": ("block", "The BBC's terms restrict automated collection and text and data mining", "2026-12-03"),
     "bbci.co.uk": ("block", "BBC feeds: the BBC's terms restrict automated collection and text and data mining", "2026-12-03"),
     "aljazeera.com": ("block", "Al Jazeera's terms restrict automated collection and reuse of its content", "2026-12-03"),
-    "nytimes.com": ("block", "NYT's terms bar collecting its pages and feeds by automated means. Use the NYT APIs instead", "2026-12-03"),
-    "api.nytimes.com": ("api", "NYT's official APIs, used under the NYT API terms", "2026-12-03"),
+    "nytimes.com": ("block", "NYT's terms bar collecting its pages and feeds by automated means. Use the NYT APIs instead", "2026-12-10"),
+    "api.nytimes.com": ("api", "NYT's official APIs, used under the NYT API terms, which forbid using the content to develop software or train AI", "2026-12-10"),
     "theguardian.com": ("block", "The Guardian's terms restrict text and data mining of its site and feeds", "2026-12-03"),
     "medium.com": ("headlines", "Medium's terms restrict scraping and text mining of stories", "2026-12-03"),
     "ghanaweb.com": ("headlines", "GhanaWeb's terms restrict copying its content", "2026-12-03"),
@@ -312,6 +314,29 @@ SITE_RULES = {
     "instagram.com": ("block", "Instagram's robots.txt disallows every other bot, and Meta's Automated Data Collection Terms bar "
                       "automated collection without Meta's written permission. The instagram source uses the API on graph.facebook.com",
                       "2026-12-06"),
+    "nypost.com": ("block", "The New York Post's robots.txt says collecting its content by automated means is prohibited "
+                   "without NYP Holdings' express written permission", "2026-12-10"),
+    "dw.com": ("block", "DW's robots.txt says data mining or scraping its content by automated means is prohibited "
+               "without Deutsche Welle's prior written permission", "2026-12-10"),
+    "thestar.com.my": ("block", "The Star's robots.txt says scraping or extracting its content by automated means is strictly "
+                       "prohibited without written permission, including text and data mining and any AI use", "2026-12-10"),
+    "thetimes.co.uk": ("block", "The Times' robots.txt disallows every bot without its own rules", "2026-12-10"),
+    "ft.com": ("headlines", "The FT's robots.txt prohibits any use of its content for machine learning or AI", "2026-12-10"),
+    "smh.com.au": ("headlines", "Nine's robots.txt prohibits using its content for machine learning or AI", "2026-12-10"),
+    "theage.com.au": ("headlines", "Nine's robots.txt prohibits using its content for machine learning or AI", "2026-12-10"),
+    "nzherald.co.nz": ("headlines", "The NZ Herald's robots.txt says its content may not be used for LLMs, machine learning or "
+                       "AI, and that using the site means agreeing to this", "2026-12-10"),
+    "chinadaily.com.cn": ("headlines", "China Daily's site says its content may not be republished or used in any form "
+                          "without written authorization", "2026-12-10"),
+    "x.com": ("block", "X's robots.txt disallows every bot without its own rules, and X's terms bar crawling or scraping "
+              "without its prior written consent", "2026-12-10"),
+    "twitter.com": ("block", "Twitter's old address, which serves the same robots.txt as x.com", "2026-12-10"),
+    "linkedin.com": ("block", "LinkedIn's robots.txt disallows every bot without its own rules and says automated access "
+                     "without LinkedIn's express permission is strictly prohibited", "2026-12-10"),
+    "facebook.com": ("block", "Facebook's robots.txt disallows every bot without its own rules and says automated collection "
+                     "needs Facebook's express written permission", "2026-12-10"),
+    "graph.facebook.com": ("api", "Meta's Graph API, which the instagram source uses under Meta's Platform Terms", "2026-12-10"),
+    "tiktok.com": ("block", "TikTok's terms bar automated scripts that collect information from the service", "2026-12-10"),
 }
 SUMMARY_WORDS = 50          # most words kept from a feed item of a headlines-only site
 ROBOTS_SOURCES = {"feeds", "sitemaps", "news", "blogs", "fetch-text", "transcribe"}   # sources that read websites, not APIs
@@ -873,12 +898,12 @@ class YouTube(Collector):
 class Reddit(Collector):
     """Official Data API through PRAW. New apps need Reddit's approval, and its terms and access rules
     have changed several times, so read the current Data API terms before each study."""
-    platform, needs = "reddit", ("REDDIT_CLIENT_ID", "REDDIT_CLIENT_SECRET")
+    platform, needs = "reddit", ("REDDIT_CLIENT_ID", "REDDIT_CLIENT_SECRET", "REDDIT_USER_AGENT")
 
     def __init__(self, subreddits: list[str] | None = None, comments_per_post: int = 50):
         import praw
         self.r = praw.Reddit(client_id=os.environ["REDDIT_CLIENT_ID"], client_secret=os.environ["REDDIT_CLIENT_SECRET"],
-                             user_agent=os.environ.get("REDDIT_USER_AGENT", user_agent()))
+                             user_agent=os.environ["REDDIT_USER_AGENT"])
         self.subreddits = subreddits or os.environ.get("REDDIT_SUBREDDITS", "all").split(",")
         self.comments_per_post = comments_per_post
 
@@ -895,10 +920,19 @@ class Reddit(Collector):
                     kind="comment", parent_id=parent, like_count=c.score, query_type=qtype, query_value=qval,
                     source_endpoint=endpoint)
 
+    @staticmethod
+    def time_filter(since: str | None) -> str:
+        """The narrowest Reddit search window that still reaches back to `since`."""
+        if not since:
+            return "all"
+        start = datetime.fromisoformat(since.replace("Z", "+00:00"))
+        days = (datetime.now(timezone.utc) - (start if start.tzinfo else start.replace(tzinfo=timezone.utc))).total_seconds() / 86400
+        return next((name for name, limit in (("day", 1), ("week", 7), ("month", 31), ("year", 365)) if days <= limit), "all")
+
     def _search(self, q, qtype, qval, since, until, limit):
         out = []
         for name in self.subreddits:
-            for s in self.r.subreddit(name.strip()).search(q, sort="new", time_filter="year", limit=limit):
+            for s in self.r.subreddit(name.strip()).search(q, sort="new", time_filter=self.time_filter(since), limit=limit):
                 p = self._sub(s, qtype, qval, f"r/{name}/search")
                 if not in_window(p, since, until):
                     continue
@@ -977,7 +1011,7 @@ class Instagram(Collector):
     """Graph API. Hashtags: last 24 h only, 30 unique tags per 7 days, after Public Content Access review.
     Accounts: Business Discovery, for Business or Creator accounts."""
     platform, needs = "instagram", ("IG_USER_ID", "IG_ACCESS_TOKEN")
-    API = "https://graph.facebook.com/v21.0"
+    API = "https://graph.facebook.com/v25.0"         # Meta keeps v25.0 until 29 July 2028
     FIELDS = "id,caption,media_type,media_url,permalink,timestamp,like_count,comments_count"
 
     def __init__(self):
@@ -1253,7 +1287,6 @@ def parse_feed(raw: bytes, feed_url: str, label: str) -> list[Post]:
 # The BBC, Guardian, NYT and Al Jazeera feeds were removed: SITE_RULES blocks those sites.
 OUTLET_FEEDS = {
     "npr": "https://feeds.npr.org/1001/rss.xml",
-    "pbs": "https://www.pbs.org/newshour/feeds/rss/headlines",
 }
 
 class Feeds(Collector):
@@ -1468,10 +1501,12 @@ class RobotsCache:
     def __init__(self):
         self.cache: dict = {}
         self.licenses: dict = {}
+        self.strict: dict = {}
 
     def clear(self):
         self.cache.clear()
         self.licenses.clear()
+        self.strict.clear()
 
     def rules(self, url: str):
         parts = urllib.parse.urlsplit(url)
@@ -1485,10 +1520,17 @@ class RobotsCache:
             raise SystemExit("titus-scraper reads robots.txt with protego. Install it: pip install protego") from e
         try:
             text = HTTP.get_text(base + "/robots.txt", tries=2, keep_raw=False)
-            rules = Protego.parse(text)
-            self.licenses[base] = re.findall(r"(?im)^[ \t]*license[ \t]*:[ \t]*(\S+)", text)
         except HTTPError as e:
-            rules = "deny" if e.status in (0, 401, 403, 429) or e.status >= 500 else "allow"
+            rules = "allow" if e.status in (404, 410) else "deny"
+        else:
+            if text.lstrip()[:1] == "<":         # an HTML page (a block or challenge page), not a robots.txt file
+                rules = "deny"
+            else:
+                rules = Protego.parse(text)
+                self.licenses[base] = re.findall(r"(?im)^[ \t]*license[ \t]*:[ \t]*(\S+)", text)
+                groups = wildcard_groups(text)
+                own = re.search(r"(?im)^[ \t]*user-agent[ \t]*:[ \t]*" + re.escape(ROBOTS_AGENT) + r"\b", text)
+                self.strict[base] = [Protego.parse(g) for g in groups] if len(groups) > 1 and not own else []
         self.cache[base] = (time.monotonic(), rules)
         return rules
 
@@ -1504,11 +1546,45 @@ class RobotsCache:
         rules = self.rules(url)
         if isinstance(rules, str):
             return rules == "allow", 0.0
-        return bool(rules.can_fetch(url, ROBOTS_AGENT)), float(rules.crawl_delay(ROBOTS_AGENT) or 0)
+        parts = urllib.parse.urlsplit(url)
+        strict = self.strict.get(f"{parts.scheme}://{parts.netloc}", [])
+        ok = bool(rules.can_fetch(url, ROBOTS_AGENT)) and all(g.can_fetch(url, ROBOTS_AGENT) for g in strict)
+        delay = max([float(rules.crawl_delay(ROBOTS_AGENT) or 0)] + [float(g.crawl_delay(ROBOTS_AGENT) or 0) for g in strict])
+        return ok, delay
 
     def sitemaps(self, url: str) -> list[str]:
         rules = self.rules(url)
         return [] if isinstance(rules, str) else list(rules.sitemaps)
+
+
+def wildcard_groups(text: str) -> list[str]:
+    """Each group of a robots.txt file addressed to every bot (User-agent: *), as robots.txt text of its own.
+    RFC 9309 merges such groups, and a tie between Allow and Disallow goes to Allow, so a file with one
+    group saying Allow: / and another saying Disallow: / reads as open. RobotsCache.check asks each group
+    on its own as well, and a URL any of them disallows is refused. That is more cautious than the
+    standard, on purpose: such files come from a CDN adding its own group to the site's."""
+    groups, agents, lines, in_rules = [], [], [], False
+
+    def close():
+        if "*" in agents:
+            groups.append("User-agent: *\n" + "".join(f"{x}\n" for x in lines))
+
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if ":" not in line:
+            continue
+        key, val = (s.strip() for s in line.split(":", 1))
+        key = key.lower()
+        if key == "user-agent":
+            if in_rules:
+                close()
+                agents, lines, in_rules = [], [], False
+            agents.append(val.lower())
+        elif key != "sitemap" and agents:
+            in_rules = True
+            lines.append(f"{key}: {val}")
+    close()
+    return groups
 
 
 ROBOTS = RobotsCache()
@@ -1759,9 +1835,9 @@ WORLD_NEWS = [
     ("thecitizen.co.tz", "The Citizen", "Tanzania"), ("newtimes.co.rw", "The New Times", "Rwanda"),
     ("news24.com", "News24", "South Africa"), ("dailymaverick.co.za", "Daily Maverick", "South Africa"), ("iol.co.za", "IOL", "South Africa"),
     ("timeslive.co.za", "TimesLIVE", "South Africa"), ("mg.co.za", "Mail & Guardian", "South Africa"),
-    ("herald.co.zw", "The Herald", "Zimbabwe"), ("newsday.co.zw", "NewsDay", "Zimbabwe"), ("lusakatimes.com", "Lusaka Times", "Zambia"),
+    ("heraldonline.co.zw", "The Herald", "Zimbabwe"), ("newsday.co.zw", "NewsDay", "Zimbabwe"), ("lusakatimes.com", "Lusaka Times", "Zambia"),
     ("nyasatimes.com", "Nyasa Times", "Malawi"), ("mmegi.bw", "Mmegi", "Botswana"), ("namibian.com.na", "The Namibian", "Namibia"),
-    ("observer.gm", "The Point / Observer", "Gambia"), ("awokonewspaper.sl", "Awoko", "Sierra Leone"),
+    ("thepoint.gm", "The Point", "Gambia"), ("awokonewspaper.sl", "Awoko", "Sierra Leone"),
     ("frontpageafricaonline.com", "FrontPage Africa", "Liberia"), ("addisstandard.com", "Addis Standard", "Ethiopia"),
     ("egyptindependent.com", "Egypt Independent", "Egypt"), ("english.ahram.org.eg", "Ahram Online", "Egypt"),
     ("moroccoworldnews.com", "Morocco World News", "Morocco"), ("libyaobserver.ly", "Libya Observer", "Libya"),
@@ -1772,7 +1848,7 @@ WORLD_NEWS = [
     ("washingtonpost.com", "The Washington Post", "United States"), ("usatoday.com", "USA Today", "United States"),
     ("latimes.com", "Los Angeles Times", "United States"), ("cnn.com", "CNN", "United States"), ("foxnews.com", "Fox News", "United States"),
     ("nbcnews.com", "NBC News", "United States"), ("cbsnews.com", "CBS News", "United States"), ("abcnews.go.com", "ABC News", "United States"),
-    ("npr.org", "NPR", "United States"), ("pbs.org", "PBS NewsHour", "United States"), ("politico.com", "Politico", "United States"),
+    ("npr.org", "NPR", "United States"), ("politico.com", "Politico", "United States"),
     ("thehill.com", "The Hill", "United States"), ("axios.com", "Axios", "United States"), ("newsweek.com", "Newsweek", "United States"),
     ("time.com", "TIME", "United States"), ("theatlantic.com", "The Atlantic", "United States"), ("propublica.org", "ProPublica", "United States"),
     ("nationalreview.com", "National Review", "United States"), ("motherjones.com", "Mother Jones", "United States"),
@@ -1781,7 +1857,7 @@ WORLD_NEWS = [
     ("cbc.ca", "CBC News", "Canada"), ("globalnews.ca", "Global News", "Canada"), ("ctvnews.ca", "CTV News", "Canada"),
     ("theglobeandmail.com", "The Globe and Mail", "Canada"), ("nationalpost.com", "National Post", "Canada"),
     ("jamaica-gleaner.com", "The Gleaner", "Jamaica"), ("jamaicaobserver.com", "Jamaica Observer", "Jamaica"),
-    ("guardian.co.tt", "Trinidad Guardian", "Trinidad and Tobago"), ("newsday.co.tt", "Newsday", "Trinidad and Tobago"),
+    ("guardian.co.tt", "Trinidad Guardian", "Trinidad and Tobago"),
     ("nationnews.com", "Nation News", "Barbados"), ("tribune242.com", "The Tribune", "Bahamas"), ("stabroeknews.com", "Stabroek News", "Guyana"),
     ("batimes.com.ar", "Buenos Aires Times", "Argentina"), ("mexiconewsdaily.com", "Mexico News Daily", "Mexico"),
     ("ticotimes.net", "The Tico Times", "Costa Rica"), ("riotimesonline.com", "The Rio Times", "Brazil"),
@@ -2018,7 +2094,8 @@ ACCESS_HELP = {
                 "get": "Create a free account on the NYT Developer Network, add an app, and enable the Article Search and Archive APIs.",
                 "url": "https://developer.nytimes.com/get-started"},
     "reddit": {"vars": ["REDDIT_CLIENT_ID", "REDDIT_CLIENT_SECRET", "REDDIT_USER_AGENT"],
-               "get": "Create a script app at reddit.com/prefs/apps. New apps also need Reddit's approval for the Data API.",
+               "get": "Create a script app at reddit.com/prefs/apps. New apps also need Reddit's approval for the Data API. "
+                      "Set REDDIT_USER_AGENT in the form Reddit asks for: <platform>:<app id>:<version> (by /u/<username>).",
                "url": "https://www.reddit.com/prefs/apps"},
     "threads": {"vars": ["THREADS_ACCESS_TOKEN"],
                 "get": "Create a Meta app with the Threads API, and request the threads_keyword_search permission to search other people's posts.",
@@ -2273,7 +2350,7 @@ COLLECTORS = {"bluesky": Bluesky, "mastodon": Mastodon, "youtube": YouTube, "red
               "sitemaps": Sitemaps, "news": News, "blogs": Blogs}
 # What collect tries when --platforms is not given. Each source still needs an approved row in sources.csv,
 # news needs --country or --site, and sources without a key are skipped and reported.
-DEFAULT_PLATFORMS = "news,blogs,gdelt,mastodon,bluesky,nytimes,threads"
+DEFAULT_PLATFORMS = "news,blogs,gdelt,mastodon,bluesky,threads"
 # Sources that need more than an ordinary approval: approval_ref in sources.csv must name the approval or
 # licence. None of them is in DEFAULT_PLATFORMS.
 RESTRICTED = {
@@ -2283,6 +2360,9 @@ RESTRICTED = {
                "30 days after collection. Put the name of whoever approved this use (an ethics board or a supervisor) in approval_ref.",
     "guardian": "The Guardian Open Platform terms (clause 6(g)) forbid text and data mining and require deleting content "
                 "within 24 hours. Use it only under a written licence from the Guardian that allows this study, named in approval_ref.",
+    "nytimes": "The NYT API terms (section 1(e)) forbid commercial use, using the content to develop software or train an AI "
+               "system, and giving cached data sets to anyone else. NYT items stay out of what Claude reads. Name whoever "
+               "approved this use (an ethics board or a supervisor) in approval_ref.",
 }
 # Ready-made approvals that init --approve can write, each with the conditions that come with it.
 PRESET_APPROVALS = {
@@ -2852,6 +2932,8 @@ def stream_refusal(url: str, allowed) -> str:
                     return f"part of the stream can't be read: {why}"
                 if ".m3u8" in full.lower().split("?")[0]:
                     queue.append(full)
+    if any(u not in seen for u in queue):
+        return "the stream points to more than 8 playlists, so not all of it could be checked"
     return ""
 
 
@@ -3709,6 +3791,7 @@ def _load_run(d):
     out = Path(d) / "outputs"
     if not (out / "posts_analyzed.parquet").exists():
         raise SystemExit(f"{d}: run analyze on this topic first.")
+    require_fresh_outputs(d)
     df = pd.read_parquet(out / "posts_analyzed.parquet")
     df["created_at"] = pd.to_datetime(df["created_at"], utc=True)
     meta = json.loads((out / "run_meta.json").read_text()) if (out / "run_meta.json").exists() else {}
@@ -5815,6 +5898,7 @@ def cmd_digest(a):
 def cmd_videos(a):
     """Lists the posts that carry a video, so the user can approve transcription. Downloads nothing."""
     data = Path(a.data)
+    expire(data)
     src = data / "outputs" / "posts_clean.parquet"
     df = pd.read_parquet(src) if src.exists() else load_posts(data)
     c = video_candidates(df)
@@ -5870,6 +5954,7 @@ def _tasks(a) -> list[str]:
 
 
 def _posts_for_validation(data) -> pd.DataFrame:
+    expire(data)
     out = Path(data) / "outputs"
     for name in ("posts_analyzed.parquet", "posts_clean.parquet"):
         if (out / name).exists():
@@ -6015,8 +6100,17 @@ def purge_rows(data, platform: str | None = None, older_than_days: int = 30, aut
     return removed
 
 
+def expire(data) -> None:
+    """Deletes what has outlived its storage limit: YouTube items after 30 days, and every item after the
+    study's retention period."""
+    expire_youtube(data)
+    enforce_retention(data)
+
+
 def require_fresh_outputs(data) -> None:
-    """Stops report and digest after a purge until analyze has run again, so nothing removed reaches a reader."""
+    """Deletes expired items first (expire), then stops digest, report, export and compare after any purge until
+    analyze has run again, so nothing removed or expired reaches a reader."""
+    expire(data)
     mark = Path(data) / "outputs" / PURGE_MARK
     if mark.exists():
         raise SystemExit(f"Items were deleted from {data} after the last analyze. Rerun audit and analyze (and digest), and "
@@ -6253,7 +6347,8 @@ def cmd_report(a):
 
 
 class FakeWeb:
-    """Canned responses for the self-test: {url prefix: (status, headers, body)}. Records every URL asked."""
+    """Canned responses for the self-test: {url prefix: (status, headers, body)}. Records every URL asked. A
+    robots.txt is answered only by a route for it (404 otherwise), so a site's home page never stands in for it."""
 
     def __init__(self, routes: dict):
         self.routes, self.calls = routes, []
@@ -6261,7 +6356,7 @@ class FakeWeb:
     def __call__(self, method, url, headers, json_body):
         self.calls.append(url)
         for prefix in sorted(self.routes, key=len, reverse=True):
-            if url.startswith(prefix):
+            if url.startswith(prefix) and (not url.endswith("/robots.txt") or prefix.endswith("/robots.txt")):
                 r = self.routes[prefix]
                 r = r.pop(0) if isinstance(r, list) else r
                 status, hdr, body = r
@@ -6287,8 +6382,18 @@ def _selftest_policy(tmp: Path):
     assert policy_refusal("https://feeds.bbci.co.uk/news/rss.xml") and not policy_refusal("https://api.nytimes.com/svc/x")
     assert not policy_refusal("https://medium.com/feed/tag/x", "blogs") and policy_refusal("https://medium.com/@a/story", "fetch-text")
     assert policy_refusal("https://www.threads.com/@a/post/1") and policy_refusal("https://www.threads.net/@a")
-    assert policy_refusal("https://www.instagram.com/explore/tags/x/") and not policy_refusal("https://graph.facebook.com/v21.0/ig_hashtag_search")
+    assert policy_refusal("https://www.instagram.com/explore/tags/x/") and not policy_refusal("https://graph.facebook.com/v25.0/ig_hashtag_search")
     assert not policy_refusal("https://graph.threads.com/v1.0/keyword_search") and not policy_refusal("https://graph.threads.net/v1.0/me")
+    for u in ("https://nypost.com/2026/x/", "https://www.dw.com/en/x", "https://www.thestar.com.my/news/x", "https://x.com/a/status/1",
+              "https://twitter.com/a", "https://www.linkedin.com/posts/x", "https://www.facebook.com/a/posts/1", "https://www.tiktok.com/@a"):
+        assert policy_refusal(u), u
+    assert not policy_refusal("https://graph.facebook.com/v25.0/ig_hashtag_search") and not policy_refusal("https://www.ft.com/rss/home", "feeds")
+    for u in ("https://www.ft.com/content/x", "https://www.smh.com.au/x", "https://www.nzherald.co.nz/x", "https://www.chinadaily.com.cn/a/x"):
+        assert policy_refusal(u, "fetch-text"), u
+    ai = pd.DataFrame({"url": ["https://www.ft.com/content/x", "https://www.nytimes.com/2026/x.html", "https://www.smh.com.au/x",
+                               "https://www.npr.org/x"]})
+    assert ai_barred_mask(ai).tolist() == [True, True, True, False], "AI-banning outlets and NYT stay out of the reading packet"
+    assert "nytimes" in RESTRICTED and "nytimes" not in DEFAULT_PLATFORMS.split(",")
     th = pd.DataFrame({"url": ["https://www.threads.com/@a/post/1", "https://www.instagram.com/p/x/"], "author_handle": ["a", "b"]})
     assert not ai_barred_mask(th).any(), "posts from the Threads and Instagram APIs stay in the reading packet"
     saved = HTTP
@@ -6300,7 +6405,15 @@ def _selftest_policy(tmp: Path):
                    "https://r.example/to-private": (302, {"Location": "https://s.example/private/x"}, ""),
                    "https://s.example/robots.txt": (200, {}, "User-agent: titus-scraper\nDisallow: /private\n"),
                    "https://down.example/robots.txt": (503, {}, "busy"), "https://gone.example/robots.txt": (404, {}, ""),
-                   "https://shut.example/robots.txt": (403, {}, ""), "https://gone.example/page": (200, {}, "ok")})
+                   "https://shut.example/robots.txt": (403, {}, ""), "https://gone.example/page": (200, {}, "ok"),
+                   "https://cdn.example/robots.txt": (200, {}, "User-agent: *\nContent-Signal: search=yes,ai-train=no\nAllow: /\n\n"
+                                                      "User-agent: Googlebot\nAllow: /news/\n\nUser-agent: *\nDisallow: /\n"),
+                   "https://own.example/robots.txt": (200, {}, "User-agent: *\nAllow: /\n\nUser-agent: *\nDisallow: /\n\n"
+                                                      "User-agent: titus-scraper\nAllow: /\n"),
+                   "https://part.example/robots.txt": (200, {}, "User-agent: *\nDisallow: /\nAllow: /feeds/\n"),
+                   "https://legal.example/robots.txt": (451, {}, ""), "https://loop.example/robots.txt": (301, {"Location": "/robots.txt"}, ""),
+                   "https://html.example/robots.txt": (200, {"content-type": "text/html"}, "<!DOCTYPE html><html>Checking your browser</html>"),
+                   "https://gone410.example/robots.txt": (410, {}, ""), "https://gone410.example/page": (200, {}, "ok")})
     HTTP = Http(transport=web, min_interval=0)
     HTTP.bind(tmp, "feeds")
     assert HTTP.get_text("https://r.example/old") == "<rss/>"
@@ -6310,6 +6423,8 @@ def _selftest_policy(tmp: Path):
     for url, kind in (("https://r.example/to-google", "policy"), ("https://r.example/to-private", "robots"),
                       ("https://r.example/a?source=rss", "robots"), ("https://r.example/private/x", "robots"),
                       ("https://down.example/page", "robots"), ("https://shut.example/page", "robots"),
+                      ("https://cdn.example/news/x", "robots"), ("https://legal.example/a", "robots"),
+                      ("https://html.example/a", "robots"), ("https://loop.example/a", "robots"),
                       ("https://www.reuters.com/world/", "policy")):
         try:
             HTTP.get_text(url, tries=1)
@@ -6317,6 +6432,10 @@ def _selftest_policy(tmp: Path):
         except Blocked as e:
             assert e.kind == kind, (url, e.kind)
     assert ROBOTS.check("https://r.example/private/open/x")[0] and HTTP.get_text("https://gone.example/page") == "ok"
+    assert ROBOTS.check("https://own.example/x")[0], "a group for titus-scraper itself overrides the wildcard groups"
+    assert ROBOTS.check("https://part.example/feeds/x")[0] and not ROBOTS.check("https://part.example/x")[0]
+    assert HTTP.get_text("https://gone410.example/page") == "ok"
+    assert len(wildcard_groups("User-agent: *\nAllow: /\nSitemap: https://a/s.xml\n\nUser-agent: a\nUser-agent: *\nDisallow: /\n")) == 2
     assert not any("news.google.com" in u or "reuters.com" in u or "s.example/private" in u for u in web.calls), web.calls
     assert any(l.get("status") == "refused" for l in (json.loads(x) for x in (tmp / "requests.jsonl").read_text().splitlines()))
     # credentials never follow a redirect to another host
@@ -6547,6 +6666,15 @@ def _selftest_optouts(tmp: Path):
                 Post("bluesky", "new", "a new post", "2026-01-02T00:00:00+00:00")], tmp, "ret")
     (tmp / "outputs").mkdir(exist_ok=True)
     assert load_posts(tmp)["post_id"].tolist() == ["new"] and (tmp / "outputs" / PURGE_MARK).exists()
+    (tmp / "outputs" / PURGE_MARK).unlink()
+    save_posts([Post("mastodon", "old2", "another old post", "2026-01-01T00:00:00+00:00", collected_at=old, url="https://old.example/2")],
+               tmp, "ret2")
+    try:
+        require_fresh_outputs(tmp)
+        raise AssertionError("digest and report would have run with an expired item")
+    except SystemExit as e:
+        assert "analyze" in str(e)
+    assert not any("old2" in str(pd.read_parquet(f)["post_id"].tolist()) for f in (tmp / "raw").glob("*.parquet"))
     last = json.loads((tmp / "manifest.jsonl").read_text().splitlines()[-1])
     assert last["platform"] == "purge" and "every" in last["detail"], last
 
@@ -6560,6 +6688,10 @@ def _selftest_units(tmp: Path):
     assert width_key_counts(4, 4) == [4] and width_key_counts(1, 2) == [1, 2]
     _selftest_policy(tmp / "policy")
     _selftest_limits(tmp / "limits")
+    ago = lambda d: (datetime.now(timezone.utc) - timedelta(days=d)).isoformat()
+    assert [Reddit.time_filter(x) for x in (None, ago(0.5), ago(3), ago(20), ago(200), ago(400), "2020-01-01")] == \
+        ["all", "day", "week", "month", "year", "all", "all"], "Reddit's search window reaches back to --since"
+    assert "REDDIT_USER_AGENT" in Reddit.needs
     q = Query("hashtag", "BlackLivesMatter", ["#BLM"], ["bureau of land management"], ["#AllLivesMatter"])
     assert q.hashtags() == ["blacklivesmatter", "blm"] and q.phrases() == ["black lives matter"]
     assert q.matches("Marching today #BlackLivesMatter") == "#blacklivesmatter"
@@ -6806,10 +6938,14 @@ def _selftest_units(tmp: Path):
     vdir = tmp / "vrun" / "videos"
     HTTP.transport = FakeWeb({"https://video.bsky.app/watch/abc/playlist.m3u8": (200, {}, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n360p/video.m3u8\n"),
                               "https://video.bsky.app/watch/abc/360p/video.m3u8": (200, {}, "#EXTM3U\n#EXTINF:6,\nseg1.ts\n"),
-                              "https://video.bsky.app/watch/bad/playlist.m3u8": (200, {}, "#EXTM3U\n#EXTINF:6,\nhttps://cdn.other.example/seg1.ts\n")})
+                              "https://video.bsky.app/watch/bad/playlist.m3u8": (200, {}, "#EXTM3U\n#EXTINF:6,\nhttps://cdn.other.example/seg1.ts\n"),
+                              **{f"https://video.bsky.app/watch/deep/p{i}.m3u8": (200, {}, f"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\np{i + 1}.m3u8\n")
+                                 for i in range(9)},
+                              "https://video.bsky.app/watch/deep/p9.m3u8": (200, {}, "#EXTM3U\n#EXTINF:6,\nhttps://cdn.other.example/seg1.ts\n")})
     assert stream_refusal("https://files.example/v1.mp4", []) and "not approved" in stream_refusal("https://files.example/v1.mp4", ["other.example"])
     assert stream_refusal("https://video.bsky.app/watch/abc/playlist.m3u8", ["video.bsky.app"]) == ""
     assert "cdn.other.example" in stream_refusal("https://video.bsky.app/watch/bad/playlist.m3u8", ["video.bsky.app"])
+    assert "more than 8 playlists" in stream_refusal("https://video.bsky.app/watch/deep/p0.m3u8", ["video.bsky.app"])
     tr_ = transcribe_videos(vc, vdir, fake, fetch_audio=fake_audio, allowed=["files.example", "video.bsky.app"])
     assert tr_.set_index("uid")["status"].to_dict() == {"mastodon:v1": "ok", "bluesky:v2": "skipped: not English (fr, p=0.95)"}
     assert not [w for w in vdir.glob("*.wav") if w.stat().st_size]
