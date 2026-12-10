@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+Compliance fixes from two outside reviews, part 4: the bigger changes planned for a later release.
+
+- One policy file. `references/terms_register.csv` gains a `reason` column, and the script builds its blocked list (`SITE_RULES`) from the register's blocked, headlines and API rows. The table in the script is gone, so the two can't drift apart. The script checks every row when it starts, and refuses every request while a row is wrong.
+- nation.africa and monitor.co.ug: I read Nation Media Group's terms, which cover both sites, on 10 December. They allow personal, non-commercial use only and forbid building a database of the material without written approval. Both are now headlines only, with `ai_use=forbidden`.
+- Videos: the script downloads each video itself, through the same checks and request log as every other request, and ffmpeg reads only the local copy (`-protocol_whitelist file`). It takes the audio-only rendition of a stream when there is one, reads only the segments that cover `--max-minutes`, and skips encrypted and byte-range streams, streams with more than 600 segments, and downloads over 300 MB.
+- Reddit: PRAW's calls go through the script's checks, budget and request log.
+- Approvals: `date_checked` must be a real date written YYYY-MM-DD and not in the future. An approval ends 365 days after `date_checked`, or on the date in the new `expires` column. A `retention_rule` that names a period is enforced.
+- Provenance: each item records `source_adapter`, `permission_id`, `expires_at`, `publisher` and `route`. Items are deleted when `expires_at` passes. Older run files load without these columns.
+- New commands: `policy-audit` lists every source's approval, expiry, retention, hosts and policy verdict without sending a request. `policy-refresh` reads each site's robots.txt and each terms page again and records their dates and SHA-256 hashes in `sources.csv`, and lists the terms pages that changed.
+- robots.txt comments: comment lines that mention scraping, AI, mining, licences or permission are collected and shown in `access_report.md`, `policy_audit.md` and `policy_refresh.md`. `collect` warns when an approved site has no robots.txt check recorded in the last 30 days.
+- The daily call count (`usage.json`) is written under a file lock and through a temporary file, so two runs at once don't lose counts.
+- Privacy: display names of social accounts aren't stored unless `collect --keep-display-names`, and then only in `identities/identities.parquet`, apart from the posts. `init --deletion-contact` records where people can ask for removal, and the report prints it. `report` stops when the blog post names or links to a social account in the data that isn't a recorded public figure (`init --public-account`, or `--names-checked` after checking).
+- The self-test covers each of these.
+
 Compliance fixes from two outside reviews, part 3 of 3.
 
 - The sentiment, emotion, stance, topic and entity models skip items from outlets whose terms forbid AI use, and YouTube items. YouTube's developer policies (section III.E, item 8, and section L) forbid new or derived metrics from API data without YouTube's approval. A new restricted row, `youtube-metrics`, records that approval. Skipped items still count in volumes, keyness, networks and headlines, and `summary.json` says how many were skipped and why. The validation sample takes scored items only.
