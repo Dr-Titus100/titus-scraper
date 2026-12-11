@@ -4,14 +4,22 @@
 
 AI use in the terms register.
 
-- The terms of 84 news outlets and services were read for what they say about AI, machine learning, data mining and automated collection, and their rows were filled in in `references/terms_register.csv` (date read 11 December 2026).
+- The terms of 81 news outlets and services were read for what they say about AI, machine learning, data mining and automated collection, and their rows were filled in in `references/terms_register.csv` (date read 11 December 2026).
 - 31 news outlets and the four default Mastodon servers now read `allowed` and `ai_use=allowed`: their terms say nothing about AI or scraping. Their news items can reach the reading packet without `digest --include-unknown-ai`. They include Citi Newsroom, Premium Times, TheCable, Daily Maverick, IOL, The Independent, The Hindu, Euronews and ABC (Australia). Items can still be held back for what robots.txt says.
 - 45 outlets moved from `unreviewed` to `headlines` and `ai_use=forbidden`, because their terms forbid AI use, data mining or automated collection. They include CNN, NPR, Fox News, NBC News, CBS News, ABC News, Politico, The Hill, The Atlantic, The Economist, The Telegraph, Sky News, RTE, France 24, RFI, CBC, The Globe and Mail, the Times of India, the South China Morning Post, RNZ and Stuff. The script now reads only their headlines and keeps them out of the reading packet.
 - GhanaWeb stays `headlines` and now reads `ai_use=forbidden`, like the other headlines-only outlets.
-- The three Meta Graph API hosts now read `ai_use=allowed`: Meta's Platform Terms say nothing that restricts AI analysis.
+- The three Meta API hosts (graph.threads.com, graph.threads.net and graph.facebook.com) keep `ai_use=unknown`. Posts from the Threads and Instagram APIs still reach the reading packet, as before.
 - 52 outlets are still `unreviewed`, because their terms page could not be found or read.
 - `references/sources.md` explains the rule used.
 - The self-test now uses outlets that are still unreviewed for its "unknown AI use" checks.
+
+The unknown-AI hold is now said out loud.
+
+- `digest` warns in the terminal when it holds news and blog items because nobody has checked their outlets' AI use. The warning gives the number of items and outlets, the main outlets, how many news items are left to read, and the command that includes them.
+- The reading packet opens with a "Held back" section that says the same and asks Claude to check with the user before writing.
+- `outputs/held_out.json` records these numbers under `unknown_ai`.
+- The report's "About the data" section says how many news items were held, from how many outlets, and how to include them. The full PDF report shows it too.
+- `SKILL.md` tells Claude to stop before writing the blog post and ask the user whether to go ahead without these items, fill in the outlets' terms first, or run `digest --include-unknown-ai`.
 
 ## 2.5.0 (11 December 2026)
 
