@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 2.5.1 (11 December 2026)
+
+This release reads the terms and robots.txt of all but 6 of the outlets the script knows, blocks Threads and Instagram completely, and makes the hold on outlets whose AI use is unknown visible. 78 of the 165 built-in outlets now give headlines only, 20 are never contacted, and 20 reach the text Claude reads by default.
 
 AI use in the terms register.
 
