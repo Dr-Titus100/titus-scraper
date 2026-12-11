@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The local sentiment, emotion, stance, topic and entity models also skip items from sites whose robots.txt says no to AI use (`Content-Signal`, `Content-Usage`, `__usage_ai-training` or an RSL licence). Before, only outlets whose terms forbid AI use were skipped. The items still count everywhere else, and `summary.json` gives the number skipped for each reason.
+
 Compliance fixes from two outside reviews, part 4: the bigger changes planned for a later release.
 
 - One policy file. `references/terms_register.csv` gains a `reason` column, and the script builds its blocked list (`SITE_RULES`) from the register's blocked, headlines and API rows. The table in the script is gone, so the two can't drift apart. The script checks every row when it starts, and refuses every request while a row is wrong.
