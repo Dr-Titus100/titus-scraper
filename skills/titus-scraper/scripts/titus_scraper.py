@@ -7616,9 +7616,9 @@ def _selftest_policy(tmp: Path):
     for u in ("https://www.ft.com/content/x", "https://www.smh.com.au/x", "https://www.nzherald.co.nz/x", "https://www.chinadaily.com.cn/a/x"):
         assert policy_refusal(u, "fetch-text"), u
     ai = pd.DataFrame({"url": ["https://www.ft.com/content/x", "https://www.nytimes.com/2026/x.html", "https://www.smh.com.au/x",
-                               "https://www.npr.org/x"]})
+                               "https://www.usatoday.com/x"]})
     assert ai_barred_mask(ai, include=("claude", "unknown")).tolist() == [True, True, True, False], "AI-banning outlets and NYT stay out"
-    assert hold_reasons(ai).tolist() == ["terms", "terms", "terms", "claude"], "NPR's robots.txt blocks Claude by name"
+    assert hold_reasons(ai).tolist() == ["terms", "terms", "terms", "claude"], "USA Today's robots.txt blocks Claude by name"
     # an outlet whose terms nobody has checked for AI use stays out until digest --include-unknown-ai
     assert hold_reasons(ai, include=("claude",)).tolist() == ["terms", "terms", "terms", "unknown"]
     assert hold_reason("unlisted-outlet.example") == "unknown" and hold_reason("unlisted-outlet.example", include=("unknown",)) == ""
@@ -7924,13 +7924,15 @@ def _selftest_optouts(tmp: Path):
     assert terms_entry("apnews.com")["ai_use"] == "forbidden" and terms_entry("feeds.bbci.co.uk")["verdict"] == "blocked"
     assert terms_entry("3news.com")["verdict"] == "unreviewed" and terms_entry("example.org") is None
     gh = _registry_row("site:ghanaweb.com")
-    assert gh["terms_url"].startswith("https://www.ghanaweb.com/") and "Terms register (2026-12-03): headlines" in gh["notes"]
+    assert gh["terms_url"].startswith("https://www.ghanaweb.com/") and "Terms register (2026-12-11): headlines" in gh["notes"]
     assert "not in references/terms_register.csv" in _registry_row("site:3news.com")["notes"]
-    mix = pd.DataFrame({"url": ["https://apnews.com/article/x", "https://www.citinewsroom.com/a", "https://bsky.app/profile/a/post/1", ""],
+    mix = pd.DataFrame({"url": ["https://apnews.com/article/x", "https://punchng.com/a", "https://bsky.app/profile/a/post/1", ""],
                         "author_handle": ["", "", "a", "medium.com"], "platform": ["news", "news", "bluesky", "blogs"]})
-    assert ai_barred_mask(mix).tolist() == [True, True, False, True], "citinewsroom.com: AI use not yet reviewed"
+    assert ai_barred_mask(mix).tolist() == [True, True, False, True], "punchng.com: AI use not yet reviewed"
     assert ai_barred_mask(mix, include=("unknown",)).tolist() == [True, False, False, True]
-    masto = pd.DataFrame({"url": ["https://fosstodon.org/@a/1", "https://www.citinewsroom.com/a"], "platform": ["mastodon", "news"]})
+    masto = pd.DataFrame({"url": ["https://fosstodon.org/@a/1", "https://punchng.com/a"], "platform": ["mastodon", "news"]})
+    # terms read and silent on AI: readable. Terms that need permission: held back like an AI ban
+    assert hold_reason("citinewsroom.com") == "" and hold_reason("channelnewsasia.com") == "terms"
     assert hold_reasons(masto).tolist() == ["mastodon", "unknown"]
     assert not ai_barred_mask(masto, include=("mastodon", "unknown")).any()
     # page signals
