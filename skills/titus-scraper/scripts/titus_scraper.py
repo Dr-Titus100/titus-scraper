@@ -7561,9 +7561,9 @@ def _selftest_policy(tmp: Path):
     for u in ("https://www.ft.com/content/x", "https://www.smh.com.au/x", "https://www.nzherald.co.nz/x", "https://www.chinadaily.com.cn/a/x"):
         assert policy_refusal(u, "fetch-text"), u
     ai = pd.DataFrame({"url": ["https://www.ft.com/content/x", "https://www.nytimes.com/2026/x.html", "https://www.smh.com.au/x",
-                               "https://www.khaleejtimes.com/x"]})
+                               "https://www.thehindu.com/x"]})
     assert ai_barred_mask(ai, include=("claude", "unknown")).tolist() == [True, True, True, False], "AI-banning outlets and NYT stay out"
-    assert hold_reasons(ai).tolist() == ["terms", "terms", "terms", "claude"], "Khaleej Times' robots.txt blocks Claude by name"
+    assert hold_reasons(ai).tolist() == ["terms", "terms", "terms", "claude"], "The Hindu's robots.txt blocks Claude by name"
     # --include-claude-blocked lets in an outlet whose terms allow AI use but whose robots.txt names Claude
     assert hold_reasons(ai, include=("claude",)).tolist() == ["terms", "terms", "terms", ""]
     # an outlet whose terms nobody has checked for AI use stays out until digest --include-unknown-ai

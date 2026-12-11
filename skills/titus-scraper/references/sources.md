@@ -23,7 +23,7 @@ On 11 December 2026 the terms of 81 outlets and services were read, and a second
 - Terms that forbid AI or machine-learning use, training, or text and data mining: `headlines` and `ai_use=forbidden`.
 - Terms that forbid scraping, bots or automated copying without permission, and say nothing about AI: also `headlines` and `ai_use=forbidden`, the same choice as for the other outlets whose terms need permission.
 - Terms that say nothing about either: `allowed` and `ai_use=allowed`. Silence is not a licence. It only means the terms raise no objection, so check them again before a published study.
-- A site that links no terms of use page, and has none at the usual addresses: `allowed` and `ai_use=allowed`, with a clause that says so. There is nothing to object, but there is no licence either.
+- A site that links no terms of use page, and has none at the usual addresses: `allowed` with `ai_use=unknown`, and a clause that says so. Its items are collected and counted, and stay out of the reading packet like any outlet whose AI use nobody has checked.
 - Terms that could not be read (a bot challenge): left `unreviewed` and `ai_use=unknown`.
 - A robots.txt that disallows every crawler it does not name: `blocked`.
 
