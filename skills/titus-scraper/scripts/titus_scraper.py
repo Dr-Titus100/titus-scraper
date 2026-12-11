@@ -633,9 +633,9 @@ class Http:
         """Reserves the next free slot for this host under a lock, so threads never call one host faster
         than its interval, and every thread honours a cooldown the host asked for."""
         gap = self.host_interval.get(host, self.min_interval)
-        if self.domain_interval:
-            hit = _domain_in(domain_of("https://" + host), self.domain_interval)
-            gap = max(gap, self.domain_interval[hit]) if hit else gap
+        if self.domain_interval:                 # the strictest pace of every row that covers this host
+            dom = domain_of("https://" + host)
+            gap = max([gap] + [v for d, v in self.domain_interval.items() if _domain_in(dom, [d])])
         with self._lock:
             now = time.monotonic()
             slot = max(now, self._last.get(host, -1e18) + gap, self.cooldown.get(host, 0.0))
@@ -733,7 +733,7 @@ class Http:
                                         "from it will be slow. Lower --max or leave it out.", host, delay)
                 self._note_signals(url)
                 lic = ROBOTS.license(url) if self.source != "policy-refresh" else []
-                tdm = TDM.reserved(url) if not lic else ""
+                tdm = TDM.reserved(url)          # a licence never overrides a TDMRep reservation
                 if lic and not _domain_in(domain_of(url), self.licensed):
                     why, kind = (f"{host} names a licence for its content in robots.txt ({lic[0]}). Read it, take the licence "
                                  f"it asks for, and name it in approval_ref of the site's row in sources.csv"), "rsl"
@@ -6715,8 +6715,9 @@ def cmd_digest(a):
         return g.sample(min(len(g), n), random_state=seed.randint(0, 10 ** 6)) if len(g) else g
 
     lines = ["# Reading packet", "",
-             f"{len(df):,} posts after cleaning, {df['created_at'].min():%Y-%m-%d} to {df['created_at'].max():%Y-%m-%d}. "
-             f"By source: " + ", ".join(f"{k} {v:,}" for k, v in df["platform"].value_counts().items()) + ".", "",
+             (f"{len(df):,} posts after cleaning, {df['created_at'].min():%Y-%m-%d} to {df['created_at'].max():%Y-%m-%d}. "
+              "By source: " + ", ".join(f"{k} {v:,}" for k, v in df["platform"].value_counts().items()) + "."
+              if len(df) else "No post may be read here. Every item is held for one of the reasons below."), "",
              "Read all of it before opening summary.json. Note storylines, news pegs, voices, positions, "
              "claims to check, surprises and absences in outputs/notes.md.", ""]
     for k, counts in held.items():
@@ -6731,6 +6732,11 @@ def cmd_digest(a):
     if refs:
         lines += ["These outlets ask that their text be used only as a reference (Content-Signal use=reference): "
                   + ", ".join(refs[:12]) + ". Quote them only briefly, and always with the link.", ""]
+    if not len(df):
+        path = out / "reading_packet.md"
+        path.write_text("\n".join(lines), encoding="utf-8")
+        print(f"{path}: every item is held, so the packet only says why.")
+        return
 
     heads = json.loads((out / "headlines.json").read_text()) if (out / "headlines.json").exists() else []
     heads = readable_heads(heads, a.data, include)
@@ -8059,6 +8065,14 @@ def _selftest_review_fixes(tmp: Path):
         assert licensed_domains(reg) == ["rsl.example"]
         HTTP.licensed = licensed_domains(reg)
         assert HTTP.get_text("https://rsl.example/feed") == "<rss></rss>"
+        # a licence doesn't override a TDMRep reservation
+        TDM.clear()
+        web.routes["https://rsl.example/.well-known/tdmrep.json"] = (200, {}, [{"location": "/reserved/*", "tdm-reservation": 1}])
+        try:
+            HTTP.get_text("https://rsl.example/reserved/feed")
+            raise AssertionError("a licensed site's TDM reservation was ignored")
+        except Blocked as e:
+            assert e.kind == "tdm", e.kind
         # a parent row covers subdomains, and a rejected subdomain row keeps that subdomain out
         reg = {"site:par.example": {"decision": "approve", "reviewer": "t", "date_checked": str(date.today()),
                                     "terms_url": "https://par.example/terms"},
@@ -8079,6 +8093,17 @@ def _selftest_review_fixes(tmp: Path):
         assert rate_interval("100 requests per hour") == 36 and rate_interval("be polite") is None
         reg["site:par.example"]["rate_limits"] = "1 request every 7 seconds"
         assert registry_intervals(reg) == {"par.example": 7.0}
+        # the strictest pace among the rows that cover a host wins, whatever their order
+        waits, real_sleep = [], time.sleep
+        HTTP.domain_interval = {"par.example": 2.0, "sub.par.example": 60.0}
+        HTTP._last["sub.par.example"] = time.monotonic()
+        time.sleep = waits.append
+        try:
+            HTTP._wait("sub.par.example")
+        finally:
+            time.sleep = real_sleep
+        assert waits and waits[0] > 50, waits
+        HTTP.domain_interval = {}
         # a Crawl-delay is logged once per host and listed in access_report.md
         ROBOTS.clear()
         cd = tmp / "delay"
@@ -8872,6 +8897,12 @@ def _selftest_run(tmp: Path):
     ai_packet = (ai_dir / "reading_packet.md").read_text()
     assert "forbid AI use (apnews.com)" in ai_packet and "held-out" not in ai_packet
     assert "--include-unknown-ai" in ai_packet, "outlets whose AI use nobody has checked are held by default"
+    # a news-only study whose every outlet is held still gets a packet that says why
+    nd = tmp / "allheld" / "outputs"
+    nd.mkdir(parents=True)
+    pa[pa["platform"] == "news"].to_parquet(nd / "posts_analyzed.parquet", index=False)
+    cmd_digest(argparse.Namespace(data=str(tmp / "allheld"), per_platform=20, top=5, news=500, chars=200, seed=1))
+    assert "No post may be read here" in (nd / "reading_packet.md").read_text()
     try:
         main(["export", "--data", str(tmp)])
         raise AssertionError("export ran before recheck")
