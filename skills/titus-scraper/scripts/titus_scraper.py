@@ -2095,6 +2095,7 @@ def ai_barred_mask(df: pd.DataFrame, data=None, include=()) -> pd.Series:
 
 
 MODEL_SKIP_TEXT = {"terms": "their terms forbid AI use",
+                   "robots": "their robots.txt says no to AI use",
                    "youtube": "YouTube's developer policies forbid new metrics from its data without YouTube's approval "
                               "(approve youtube-metrics in sources.csv once YouTube has approved it)"}
 
@@ -2102,12 +2103,15 @@ MODEL_SKIP_TEXT = {"terms": "their terms forbid AI use",
 def model_skip(df: pd.DataFrame, data=None) -> pd.Series:
     """Why an item stays out of the sentiment, emotion, stance, topic and entity models, or '' when it goes in.
     - terms: the terms register says ai_use=forbidden
+    - robots: the site's robots.txt says no to AI use (Content-Signal, Content-Usage, __usage_ai-training or an
+      RSL licence), as recorded in ROBOTS_SIGNALS or by this run (robots_signals.json)
     - youtube: a YouTube item, unless sources.csv approves youtube-metrics
     Skipped items still count everywhere else."""
     why = pd.Series("", index=df.index, dtype=object)
     if not len(df):
         return why
-    why[hold_reasons(df, data) == "terms"] = "terms"
+    held = hold_reasons(df, data)
+    why[held.isin(["terms", "robots"])] = held[held.isin(["terms", "robots"])]
     if "platform" in df and (df["platform"] == "youtube").any() and not approval(load_registry(data) if data else None,
                                                                                  "youtube-metrics")[0]:
         why[(why == "") & (df["platform"] == "youtube")] = "youtube"
@@ -7392,13 +7396,13 @@ def _selftest_policy(tmp: Path):
     assert outlet_signals("www.nation.africa")["reference"] and hold_reason("nation.africa") == "terms", "its terms come first"
     assert hold_reason("fosstodon.org", "mastodon") == "mastodon" and hold_reason("fosstodon.org", "mastodon", include=("mastodon",)) == ""
     assert hold_reason("mastodon.social", "mastodon", include=("mastodon",)) == "claude", "its robots.txt blocks ClaudeBot"
-    sk = pd.DataFrame({"url": ["https://www.ft.com/a", "https://www.youtube.com/watch?v=1", "https://x.example/b"],
-                       "platform": ["news", "youtube", "news"]})
+    sk = pd.DataFrame({"url": ["https://www.ft.com/a", "https://www.youtube.com/watch?v=1", "https://x.example/b",
+                               "https://www.thecable.ng/c"], "platform": ["news", "youtube", "news", "news"]})
     mdir = tmp / "models"
     _approve_for_test(mdir, ["youtube"], "IRB-1")
-    assert model_skip(sk, mdir).tolist() == ["terms", "youtube", ""], model_skip(sk, mdir).tolist()
+    assert model_skip(sk, mdir).tolist() == ["terms", "youtube", "", "robots"], model_skip(sk, mdir).tolist()
     _approve_for_test(mdir, ["youtube", "youtube-metrics"], "YouTube audit 123")
-    assert model_skip(sk, mdir).tolist() == ["terms", "", ""]
+    assert model_skip(sk, mdir).tolist() == ["terms", "", "", "robots"]
     hh = [{"headline": "FT story", "links": [{"title": "FT story", "url": "https://www.ft.com/x"},
                                               {"title": "Same story elsewhere", "url": "https://x.example/y"}]},
           {"headline": "Only FT", "links": [{"title": "Only FT", "url": "https://www.ft.com/z"}]}]
