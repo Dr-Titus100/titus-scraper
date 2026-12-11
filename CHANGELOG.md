@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 2.5.0 (11 December 2026)
+
+This release finishes the fixes from the two outside compliance reviews. They came in four parts, followed by the items a final review audit found still open. It adds the `policy-audit` and `policy-refresh` commands, one policy file for the blocked list and the terms register, provenance on each item, and stricter approvals.
 
 Fixes for the items the review audit before 2.5.0 found still open.
 
@@ -18,7 +20,7 @@ Fixes for the items the review audit before 2.5.0 found still open.
 
 - The local sentiment, emotion, stance, topic and entity models also skip items from sites whose robots.txt says no to AI use (`Content-Signal`, `Content-Usage`, `__usage_ai-training` or an RSL licence). Before, only outlets whose terms forbid AI use were skipped. The items still count everywhere else, and `summary.json` gives the number skipped for each reason.
 
-Compliance fixes from two outside reviews, part 4: the bigger changes planned for a later release.
+Compliance fixes from two outside reviews, part 4 of 4: the bigger changes first planned for a later release.
 
 - One policy file. `references/terms_register.csv` gains a `reason` column, and the script builds its blocked list (`SITE_RULES`) from the register's blocked, headlines and API rows. The table in the script is gone, so the two can't drift apart. The script checks every row when it starts, and refuses every request while a row is wrong.
 - nation.africa and monitor.co.ug: I read Nation Media Group's terms, which cover both sites, on 10 December. They allow personal, non-commercial use only and forbid building a database of the material without written approval. Both are now headlines only, with `ai_use=forbidden`.
@@ -32,7 +34,7 @@ Compliance fixes from two outside reviews, part 4: the bigger changes planned fo
 - Privacy: display names of social accounts aren't stored unless `collect --keep-display-names`, and then only in `identities/identities.parquet`, apart from the posts. `init --deletion-contact` records where people can ask for removal, and the report prints it. `report` stops when the blog post names or links to a social account in the data that isn't a recorded public figure (`init --public-account`, or `--names-checked` after checking).
 - The self-test covers each of these.
 
-Compliance fixes from two outside reviews, part 3 of 3.
+Compliance fixes from two outside reviews, part 3 of 4.
 
 - The sentiment, emotion, stance, topic and entity models skip items from outlets whose terms forbid AI use, and YouTube items. YouTube's developer policies (section III.E, item 8, and section L) forbid new or derived metrics from API data without YouTube's approval. A new restricted row, `youtube-metrics`, records that approval. Skipped items still count in volumes, keyness, networks and headlines, and `summary.json` says how many were skipped and why. The validation sample takes scored items only.
 - What Claude reads besides the reading packet: `summary.json` lists only headlines Claude may read, `topics.csv` no longer carries BERTopic's sample posts, and SKILL.md names the files Claude shouldn't open.
@@ -44,7 +46,7 @@ Compliance fixes from two outside reviews, part 3 of 3.
 - Docs: the README says what the checks do and that they don't settle whether a use is allowed. The ethics guide calls skipping `noindex` and `noarchive` pages a cautious choice. `references/methods.md` gains a methods paragraph to adapt for a thesis or paper.
 - The self-test covers the model skip, the readable headlines, the date warnings, the Bluesky label, the Guardian deletion, and checks that a guessed `/feed` or `/rss` path that robots.txt forbids is never requested.
 
-Compliance fixes from two outside reviews, part 2 of 3.
+Compliance fixes from two outside reviews, part 2 of 4.
 
 - I read the terms of the 17 publishers the second review named, and Medium's Rules, on 10 December. The terms register quotes each clause.
   - Blocked, because their terms forbid scraping or other automated collection: the Washington Post, ProPublica, The Irish Times, The Indian Express, ANSA, Nyasa Times, The New Times (Rwanda), The Fiji Times and Medium. The review had put the first four of these, plus The New Times, among the publishers that need permission. Their terms go further and forbid automated collection itself, so they are blocked like the others.
@@ -57,7 +59,7 @@ Compliance fixes from two outside reviews, part 2 of 3.
 - `--keep-raw` no longer saves the bodies of headlines-only sites, or any Mastodon response, since a page can hold posts by authors who opted out. The request log still records each body's SHA-256.
 - The self-test covers the new blocks and headlines-only sites, the robots.txt signals, the run's signal record, the reading packet's holds and switches, approved hosts, raw bodies, Mastodon visibility and per-server approvals.
 
-Compliance fixes from two outside reviews, part 1 of 3.
+Compliance fixes from two outside reviews, part 1 of 4.
 
 - robots.txt: a site whose file has two groups for every bot (`User-agent: *`), one saying `Allow: /` and the other `Disallow: /`, is now closed. The standard merges the groups and lets `Allow` win the tie, so such files read as open. The script now asks each `*` group on its own as well, unless the file has a group for `titus-scraper`. The reviewers found this layout on nation.africa and monitor.co.ug (Cloudflare's group plus the site's own). Their live files no longer have the site's group, so both stay open for now.
 - robots.txt: a 451 answer, more than 5 redirects, or an HTML page in place of the file (a block or challenge page) now closes the site. Only a 404 or 410 means the site has no rules.
