@@ -8,7 +8,7 @@ AI use in the terms register.
 - 31 news outlets and the four default Mastodon servers now read `allowed` and `ai_use=allowed`: their terms say nothing about AI or scraping. Their news items can reach the reading packet without `digest --include-unknown-ai`. They include Citi Newsroom, Premium Times, TheCable, Daily Maverick, IOL, The Independent, The Hindu, Euronews and ABC (Australia). Items can still be held back for what robots.txt says.
 - 45 outlets moved from `unreviewed` to `headlines` and `ai_use=forbidden`, because their terms forbid AI use, data mining or automated collection. They include CNN, NPR, Fox News, NBC News, CBS News, ABC News, Politico, The Hill, The Atlantic, The Economist, The Telegraph, Sky News, RTE, France 24, RFI, CBC, The Globe and Mail, the Times of India, the South China Morning Post, RNZ and Stuff. The script now reads only their headlines and keeps them out of the reading packet.
 - GhanaWeb stays `headlines` and now reads `ai_use=forbidden`, like the other headlines-only outlets.
-- The three Meta API hosts (graph.threads.com, graph.threads.net and graph.facebook.com) keep `ai_use=unknown`. Posts from the Threads and Instagram APIs still reach the reading packet, as before.
+- The three Meta API hosts (graph.threads.com, graph.threads.net and graph.facebook.com) keep `ai_use=unknown`. They are now blocked too (see below).
 - 52 outlets are still `unreviewed`, because their terms page could not be found or read.
 - `references/sources.md` explains the rule used.
 - The self-test now uses outlets that are still unreviewed for its "unknown AI use" checks.
@@ -20,6 +20,13 @@ The unknown-AI hold is now said out loud.
 - `outputs/held_out.json` records these numbers under `unknown_ai`.
 - The report's "About the data" section says how many news items were held, from how many outlets, and how to include them. The full PDF report shows it too.
 - `SKILL.md` tells Claude to stop before writing the blog post and ask the user whether to go ahead without these items, fill in the outlets' terms first, or run `digest --include-unknown-ai`.
+
+Threads and Instagram are blocked, API included.
+
+- The `threads` and `instagram` sources are closed. `check` and `collect --dry-run` say why, and `collect` no longer tries Threads by default.
+- The terms register now blocks graph.threads.com, graph.threads.net and graph.facebook.com, so no request reaches the Threads or Instagram APIs. The websites were already blocked.
+- Posts from Threads or Instagram in older run folders stay out of the reading packet and the sentiment, stance and topic models. They still count in the numbers.
+- The Threads and Instagram setup steps, keys and API dates are gone from the README, `SKILL.md` and the sources guide.
 
 ## 2.5.0 (11 December 2026)
 

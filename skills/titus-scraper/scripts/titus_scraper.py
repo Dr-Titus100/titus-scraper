@@ -1182,103 +1182,6 @@ class Reddit(Collector):
         return [p for p in out if in_window(p, since, until)]
 
 
-class Threads(Collector):
-    """keyword_search: 2,200 queries per rolling 24 h, posts since 5 Jul 2023.
-    Until Meta approves threads_keyword_search, it searches only your own posts (Meta's keyword search
-    docs, checked 10 December 2026). Ask Meta for that permission before a study."""
-    platform, needs = "threads", ("THREADS_ACCESS_TOKEN",)
-    API = "https://graph.threads.com/v1.0"
-    FIELDS = "id,text,media_type,media_url,permalink,timestamp,username,has_replies,is_quote_post,is_reply"
-
-    def __init__(self):
-        self.token = os.environ["THREADS_ACCESS_TOKEN"]
-
-    @staticmethod
-    def _epoch(iso):
-        return int(datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()) if iso else None
-
-    def _page(self, path, params, qtype, qval, limit):
-        out, url, q = [], f"{self.API}/{path}", {**params, "fields": self.FIELDS, "access_token": self.token}
-        while url and len(out) < limit:
-            data = get_json(url, q)
-            for m in data.get("data", []):
-                if m.get("text"):
-                    out.append(Post(platform="threads", post_id=m["id"], text=m["text"],
-                                    created_at=to_utc_iso(m["timestamp"]), url=m.get("permalink", ""),
-                                    author_handle=m.get("username", ""), kind="comment" if m.get("is_reply") else "post",
-                                    query_type=qtype, query_value=qval, source_endpoint=path,
-                                    media_urls=[m["media_url"]] if m.get("media_url") else []))
-            url, q = (data.get("paging") or {}).get("next"), None
-        return out[:limit]
-
-    def _search(self, q, mode, qtype, qval, since, until, limit, author=None):
-        params = {"q": q, "search_mode": mode, "search_type": "RECENT", "limit": 100,
-                  "since": self._epoch(since), "until": self._epoch(until), "author_username": author}
-        return self._page("keyword_search", {k: v for k, v in params.items() if v}, qtype, qval, limit)
-
-    def hashtag(self, tags, since, until, limit):
-        return [p for t in tags for p in self._search(t, "TAG", "hashtag", t, since, until, limit)]
-
-    def topic(self, phrases, since, until, limit):
-        return [p for ph in phrases for p in self._search(ph, "KEYWORD", "topic", ph, since, until, limit)]
-
-    def user(self, handle, since, until, limit):
-        """'me' reads your own threads. For another account, pass 'handle:keyword'."""
-        if handle in ("me", ""):
-            params = {"since": self._epoch(since), "until": self._epoch(until), "limit": 100}
-            return self._page("me/threads", {k: v for k, v in params.items() if v}, "user", "me", limit)
-        name, _, kw = handle.partition(":")
-        if not kw:
-            raise NotImplementedError("Threads needs a keyword to read another account. Use --value 'handle:keyword'.")
-        return self._search(kw, "KEYWORD", "user", handle, since, until, limit, author=name.lstrip("@"))
-
-
-class Instagram(Collector):
-    """Graph API. Hashtags: last 24 h only, 30 unique tags per 7 days, after Public Content Access review.
-    Accounts: Business Discovery, for Business or Creator accounts."""
-    platform, needs = "instagram", ("IG_USER_ID", "IG_ACCESS_TOKEN")
-    API = "https://graph.facebook.com/v25.0"         # Meta keeps v25.0 until 29 July 2028
-    FIELDS = "id,caption,media_type,media_url,permalink,timestamp,like_count,comments_count"
-
-    def __init__(self):
-        self.uid, self.token = os.environ["IG_USER_ID"], os.environ["IG_ACCESS_TOKEN"]
-
-    def _media(self, items, qtype, qval, endpoint, handle=""):
-        return [Post(platform="instagram", post_id=m["id"], text=m["caption"], created_at=to_utc_iso(m["timestamp"]),
-                     url=m.get("permalink", ""), author_handle=handle, like_count=m.get("like_count"),
-                     reply_count=m.get("comments_count"), query_type=qtype, query_value=qval, source_endpoint=endpoint,
-                     media_urls=[m["media_url"]] if m.get("media_url") else [])
-                for m in items if m.get("caption")]
-
-    def hashtag(self, tags, since, until, limit):
-        out = []
-        for t in tags:
-            hid = get_json(f"{self.API}/ig_hashtag_search", {"user_id": self.uid, "q": t, "access_token": self.token})["data"][0]["id"]
-            for edge in ("recent_media", "top_media"):
-                url, params, got = f"{self.API}/{hid}/{edge}", {"user_id": self.uid, "fields": self.FIELDS, "limit": 50,
-                                                               "access_token": self.token}, []
-                while url and len(got) < limit:
-                    data = get_json(url, params)
-                    got += self._media(data.get("data", []), "hashtag", t, f"ig_hashtag/{edge}")
-                    url, params = (data.get("paging") or {}).get("next"), None
-                out += got
-        return out
-
-    def user(self, handle, since, until, limit):
-        def fetch(after=None):
-            page = f".after({after})" if after else ""
-            f = f"business_discovery.username({handle}){{media{page}.limit(50){{{self.FIELDS}}}}}"
-            return get_json(f"{self.API}/{self.uid}", {"fields": f, "access_token": self.token})["business_discovery"]["media"]
-        media = fetch()
-        out = self._media(media.get("data", []), "user", handle, "business_discovery", handle)
-        while len(out) < limit and media.get("paging", {}).get("cursors", {}).get("after"):
-            media = fetch(media["paging"]["cursors"]["after"])
-            out += self._media(media.get("data", []), "user", handle, "business_discovery", handle)
-            if since and out and out[-1].created_at < since:
-                break
-        return [p for p in out if in_window(p, since, until)][:limit]
-
-
 class Gdelt(Collector):
     """GDELT DOC 2.0: no key, last 3 months, up to 250 headlines per call, no body text."""
     platform = "gdelt"
@@ -2123,8 +2026,9 @@ def terms_entry(domain: str) -> dict | None:
     return terms_register()[hit] if hit else None
 
 
-HOLD_KINDS = ("terms", "robots", "claude", "unknown", "mastodon")
-HOLD_TEXT = {"terms": "its terms forbid AI use", "robots": "its robots.txt says no to AI use",
+HOLD_KINDS = ("blocked", "terms", "robots", "claude", "unknown", "mastodon")
+HOLD_TEXT = {"blocked": "its source is on the blocked list", "terms": "its terms forbid AI use",
+             "robots": "its robots.txt says no to AI use",
              "unknown": "nobody has recorded what its terms say about AI use (ai_use is unknown in the terms register)",
              "claude": "its robots.txt blocks Claude by name", "mastodon": "Mastodon servers ask that posts not be used for AI"}
 
@@ -2139,7 +2043,10 @@ def hold_reason(domain: str, platform: str = "", data=None, include=()) -> str:
       come through official APIs and are not held for this
     - mastodon: every Mastodon post. Several servers say in robots.txt that posts are not for AI. digest
       --include-mastodon reads them
-    The first two always apply. include can hold 'unknown', 'claude' and 'mastodon'."""
+    - blocked: a post from a platform the skill no longer collects (Threads, Instagram), as in an older run folder
+    The first three always apply. include can hold 'unknown', 'claude' and 'mastodon'."""
+    if platform in CLOSED:
+        return "blocked"
     domain = (domain or "").lower().removeprefix("www.")
     if domain and (terms_entry(domain) or {}).get("ai_use") == "forbidden":
         return "terms"
@@ -2195,7 +2102,7 @@ def unknown_ai_text(u: dict, command: str = "digest --include-unknown-ai") -> st
             f"or run {command}.")
 
 
-MODEL_SKIP_TEXT = {"terms": "their terms forbid AI use",
+MODEL_SKIP_TEXT = {"blocked": "their source is on the blocked list", "terms": "their terms forbid AI use",
                    "robots": "their robots.txt says no to AI use",
                    "youtube": "YouTube's developer policies forbid new metrics from its data without YouTube's approval "
                               "(approve youtube-metrics in sources.csv once YouTube has approved it)"}
@@ -2212,7 +2119,7 @@ def model_skip(df: pd.DataFrame, data=None) -> pd.Series:
     if not len(df):
         return why
     held = hold_reasons(df, data)
-    why[held.isin(["terms", "robots"])] = held[held.isin(["terms", "robots"])]
+    why[held.isin(["blocked", "terms", "robots"])] = held[held.isin(["blocked", "terms", "robots"])]
     if "platform" in df and (df["platform"] == "youtube").any() and not approval(load_registry(data) if data else None,
                                                                                  "youtube-metrics")[0]:
         why[(why == "") & (df["platform"] == "youtube")] = "youtube"
@@ -2627,12 +2534,6 @@ ACCESS_HELP = {
                "get": "Create a script app at reddit.com/prefs/apps. New apps also need Reddit's approval for the Data API. "
                       "Set REDDIT_USER_AGENT in the form Reddit asks for: <platform>:<app id>:<version> (by /u/<username>).",
                "url": "https://www.reddit.com/prefs/apps"},
-    "threads": {"vars": ["THREADS_ACCESS_TOKEN"],
-                "get": "Create a Meta app with the Threads API, and request the threads_keyword_search permission to search other people's posts.",
-                "url": "https://developers.facebook.com/docs/threads"},
-    "instagram": {"vars": ["IG_USER_ID", "IG_ACCESS_TOKEN"],
-                  "get": "You need an Instagram Business or Creator account linked to a Meta app with Public Content Access approval.",
-                  "url": "https://developers.facebook.com/docs/instagram-platform"},
 }
 SET_KEYS_HOWTO = ("On a Mac or Linux computer, run `export NAME=value` in the terminal before the commands, or add that line to "
                   "~/.zshrc (or ~/.bashrc) and open a new terminal. On Windows, run `setx NAME value` and open a new terminal. "
@@ -2925,12 +2826,11 @@ class Closed(Collector):
         self.platform = name
 
 
-COLLECTORS = {"bluesky": Bluesky, "mastodon": Mastodon, "youtube": YouTube, "reddit": Reddit, "threads": Threads,
-              "instagram": Instagram, "gdelt": Gdelt, "guardian": Guardian, "nytimes": NYTimes, "feeds": Feeds,
+COLLECTORS = {"bluesky": Bluesky, "mastodon": Mastodon, "youtube": YouTube, "reddit": Reddit, "gdelt": Gdelt, "guardian": Guardian, "nytimes": NYTimes, "feeds": Feeds,
               "sitemaps": Sitemaps, "news": News, "blogs": Blogs}
 # What collect tries when --platforms is not given. Each source still needs an approved row in sources.csv,
 # news needs --country or --site, and sources without a key are skipped and reported.
-DEFAULT_PLATFORMS = "news,blogs,gdelt,mastodon,bluesky,threads"
+DEFAULT_PLATFORMS = "news,blogs,gdelt,mastodon,bluesky"
 # Sources that need more than an ordinary approval: approval_ref in sources.csv must name the approval or
 # licence. None of them is in DEFAULT_PLATFORMS.
 RESTRICTED = {
@@ -2960,12 +2860,16 @@ PRESET_APPROVALS = {
                "honour deletion requests (purge --author).",
 }
 API_HOSTS = {"bluesky": ["bsky.social"], "youtube": ["www.googleapis.com"], "reddit": ["www.reddit.com", "oauth.reddit.com"],
-             "threads": ["graph.threads.com"], "instagram": ["graph.facebook.com"], "gdelt": ["api.gdeltproject.org"],
+             "gdelt": ["api.gdeltproject.org"],
              "guardian": ["content.guardianapis.com"], "nytimes": ["api.nytimes.com"], "blogs": ["wordpress.com"]}
 CLOSED = {"x": "X's API search is paid, and the free tier does not cover research search.",
           "linkedin": "LinkedIn restricts reading member posts to approved partners.",
           "facebook": "Meta offers public-post access only through approved research programs.",
-          "tiktok": "TikTok's Research API is open only to approved researchers at eligible organisations."}
+          "tiktok": "TikTok's Research API is open only to approved researchers at eligible organisations.",
+          "threads": "Blocked by the repository owner's decision of 11 December 2026: no Threads content is collected, "
+                     "through the website or the official API.",
+          "instagram": "Blocked by the repository owner's decision of 11 December 2026: no Instagram content is collected, "
+                       "through the website or the official API."}
 
 # --------------------------------------------------------------------------- cleaning
 
@@ -5231,7 +5135,7 @@ def build_pdf(data_dir, blog_path, out_path, title=None, author="", full=False, 
             for k, m in skipped.items():
                 h = ACCESS_HELP.get(k)
                 how = (f"Set {', '.join(h['vars'])}. {h['get']} [{h['url']}]({h['url']})" if h and m["status"] == "no key"
-                       else "No free route for automated reading." if k in CLOSED else "")
+                       else CLOSED[k] if k in CLOSED else "")
                 rows.append([k, (m.get("error") or m["status"])[:160], how])
             story.append(table(rows, [0.9 * inch, 2.4 * inch, 3.2 * inch]))
             story.append(ptext("Keys go in environment variables, never in a file or a chat. access_report.md in the run folder has the steps."))
@@ -5826,10 +5730,6 @@ SOURCE_REGISTRY = {
                         "notes": "Restricted. " + RESTRICTED["youtube-metrics"]},
     "reddit": {"docs": "https://www.reddit.com/dev/api/", "terms": "https://redditinc.com/policies/data-api-terms",
                "notes": "Restricted. " + RESTRICTED["reddit"]},
-    "threads": {"docs": "https://developers.facebook.com/docs/threads", "terms": "https://developers.facebook.com/terms",
-                "notes": "keyword_search on other people's posts needs Meta's approval."},
-    "instagram": {"docs": "https://developers.facebook.com/docs/instagram-platform", "terms": "https://developers.facebook.com/terms",
-                  "notes": "Hashtag search covers 24 hours and needs Public Content Access."},
     "gdelt": {"docs": "https://blog.gdeltproject.org/gdelt-doc-2-0-api-debuts/", "terms": "https://www.gdeltproject.org/about.html#termsofuse",
               "notes": "About the last 3 months. Headlines and URLs only. Coverage varies by country and outlet."},
     "guardian": {"docs": "https://open-platform.theguardian.com/documentation/", "terms": "https://www.theguardian.com/open-platform/terms-and-conditions",
@@ -6356,8 +6256,6 @@ def plan_source(name: str, a, reg) -> dict:
 
 # Dated API routes: collect warns from 60 days before each date. Move the code on before the date.
 API_DEADLINES = [
-    ("instagram", "2028-07-29", "Meta retires Graph API v25.0, the version the Instagram collector calls",
-     "Move API in the Instagram collector to a newer version."),
     ("reddit", "2027-01-12", "Reddit starts removing Data API access for apps that have not registered on its Developer "
      "Platform (Reddit's r/redditdev post of 30 September 2026)", "Apply through Reddit for Researchers to keep access."),
     ("reddit", "2027-03-01", "Reddit ends public Data API access in March 2027 (the same post)",
@@ -7652,12 +7550,14 @@ def _selftest_policy(tmp: Path):
               "https://www.thenationalnews.com/x", "https://gulfnews.com/x", "https://www.timesofisrael.com/x", "https://www.dawn.com/x"):
         assert policy_refusal(u, "fetch-text") and not policy_refusal(u, "feeds"), u
     assert policy_refusal("https://www.threads.com/@a/post/1") and policy_refusal("https://www.threads.net/@a")
-    assert policy_refusal("https://www.instagram.com/explore/tags/x/") and not policy_refusal("https://graph.facebook.com/v25.0/ig_hashtag_search")
-    assert not policy_refusal("https://graph.threads.com/v1.0/keyword_search") and not policy_refusal("https://graph.threads.net/v1.0/me")
+    assert policy_refusal("https://www.instagram.com/explore/tags/x/") and policy_refusal("https://graph.facebook.com/v25.0/ig_hashtag_search")
+    assert policy_refusal("https://graph.threads.com/v1.0/keyword_search") and policy_refusal("https://graph.threads.net/v1.0/me")
+    assert "threads" not in COLLECTORS and "instagram" not in COLLECTORS and "threads" in CLOSED and "instagram" in CLOSED
+    assert "threads" not in DEFAULT_PLATFORMS.split(","), "Threads and Instagram are blocked, API included"
     for u in ("https://nypost.com/2026/x/", "https://www.dw.com/en/x", "https://www.thestar.com.my/news/x", "https://x.com/a/status/1",
               "https://twitter.com/a", "https://www.linkedin.com/posts/x", "https://www.facebook.com/a/posts/1", "https://www.tiktok.com/@a"):
         assert policy_refusal(u), u
-    assert not policy_refusal("https://graph.facebook.com/v25.0/ig_hashtag_search") and not policy_refusal("https://www.ft.com/rss/home", "feeds")
+    assert not policy_refusal("https://www.ft.com/rss/home", "feeds")
     for u in ("https://www.ft.com/content/x", "https://www.smh.com.au/x", "https://www.nzherald.co.nz/x", "https://www.chinadaily.com.cn/a/x"):
         assert policy_refusal(u, "fetch-text"), u
     ai = pd.DataFrame({"url": ["https://www.ft.com/content/x", "https://www.nytimes.com/2026/x.html", "https://www.smh.com.au/x",
@@ -7694,14 +7594,14 @@ def _selftest_policy(tmp: Path):
     rh = readable_heads(hh, include=("unknown",))
     assert len(rh) == 1 and rh[0]["headline"] == "Same story elsewhere" and len(rh[0]["links"]) == 1, rh
     assert deadline_warnings(["reddit"], date(2026, 12, 10)) and not deadline_warnings(["reddit"], date(2026, 9, 1))
-    assert not deadline_warnings(["instagram"], date(2026, 12, 10)) and deadline_warnings(["instagram"], date(2028, 6, 1))
     assert "passed" in deadline_warnings(["reddit"], date(2027, 4, 1))[-1]
     assert Mastodon.opt_out({"visibility": "unlisted"}) == "visibility unlisted" and not Mastodon.opt_out({"visibility": "public"})
     assert "mstdn.social" not in Mastodon.SERVERS
     assert "nytimes" in RESTRICTED and "nytimes" not in DEFAULT_PLATFORMS.split(",")
     th = pd.DataFrame({"url": ["https://www.threads.com/@a/post/1", "https://www.instagram.com/p/x/"], "author_handle": ["a", "b"],
                        "platform": ["threads", "instagram"]})
-    assert not ai_barred_mask(th).any(), "posts from the Threads and Instagram APIs stay in the reading packet"
+    assert hold_reasons(th).tolist() == ["blocked", "blocked"], "posts from Threads and Instagram in older run folders stay out"
+    assert model_skip(th).tolist() == ["blocked", "blocked"]
     saved = HTTP
     robots_r = "User-agent: *\nDisallow: /*?source=\nDisallow: /private\nAllow: /private/open\n"
     web = FakeWeb({"https://r.example/robots.txt": (200, {}, robots_r),
