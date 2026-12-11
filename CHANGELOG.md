@@ -13,6 +13,14 @@ AI use in the terms register.
 - `references/sources.md` explains the rule used.
 - The self-test now uses outlets that are still unreviewed for its "unknown AI use" checks.
 
+The unknown-AI hold is now said out loud.
+
+- `digest` warns in the terminal when it holds news and blog items because nobody has checked their outlets' AI use. The warning gives the number of items and outlets, the main outlets, how many news items are left to read, and the command that includes them.
+- The reading packet opens with a "Held back" section that says the same and asks Claude to check with the user before writing.
+- `outputs/held_out.json` records these numbers under `unknown_ai`.
+- The report's "About the data" section says how many news items were held, from how many outlets, and how to include them. The full PDF report shows it too.
+- `SKILL.md` tells Claude to stop before writing the blog post and ask the user whether to go ahead without these items, fill in the outlets' terms first, or run `digest --include-unknown-ai`.
+
 ## 2.5.0 (11 December 2026)
 
 This release finishes the fixes from the two outside compliance reviews. They came in four parts, followed by the items a final review audit found still open. It adds the `policy-audit` and `policy-refresh` commands, one policy file for the blocked list and the terms register, provenance on each item, and stricter approvals.

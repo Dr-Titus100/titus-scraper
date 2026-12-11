@@ -193,10 +193,22 @@ Run `python titus_scraper.py digest --data runs/blm`. It writes `outputs/reading
 - items from outlets whose terms forbid AI use (`ai_use=forbidden` in the terms register, such as AP, the BBC and the Washington Post)
 - items from sites whose robots.txt says no to AI use: a `Content-Signal` with `ai-train=no` or `ai-input=no`, a `Content-Usage` line, a `__usage_ai-training` group or an RSL licence
 - items from sites whose robots.txt blocks Claude by name (ClaudeBot, Claude-User, Claude-SearchBot, Claude-Web or anthropic-ai), such as CNN and NPR. `digest --include-claude-blocked` reads them, only when the user asks
-- news and blog items from outlets whose AI use nobody has checked yet (`ai_use=unknown` in the terms register, or no row). Ask the user to read the outlet's terms and set `ai_use`. `digest --include-unknown-ai` reads them, only when the user asks
+- news and blog items from outlets whose AI use nobody has checked yet (`ai_use=unknown` in the terms register, or no row). `digest --include-unknown-ai` reads them, only when the user asks. See "Ask before you write" below
 - Mastodon posts, since several servers say in robots.txt that posts are not for AI. `digest --include-mastodon` reads them, only when the user asks
 
 They still count in the numbers. Don't quote, summarise or open them, and the report says they were kept out. When the packet names outlets that ask for reference-only use (`use=reference`), quote them only briefly and always with the link.
+
+**Ask before you write.** When `digest` prints "HELD BACK" and the packet opens with "Held back: news whose AI use nobody has checked", stop before Step 9c. Tell the user:
+- how many news and blog items were held, from how many outlets, and the main outlets
+- how many news and blog items are left to read, so the post may rest mostly on social posts
+- that the held items still count in the figures
+
+Then ask which they want:
+1. Go ahead without them. The report's "About the data" section says they were held.
+2. Read those outlets' terms first and fill in `ai_use` in `references/terms_register.csv`, then run `digest` again.
+3. Run `digest --include-unknown-ai` and read them.
+
+Don't write the blog post until the user answers. Don't pick an option for them.
 
 Keep notes in `outputs/notes.md`: storylines (with two or three example URLs each), news pegs with dates, the public figures, organisations and outlets that drove the conversation, the strongest version of each position in its own words, factual claims to check against the coverage, and surprises and gaps.
 

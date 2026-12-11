@@ -2173,6 +2173,28 @@ def ai_barred_mask(df: pd.DataFrame, data=None, include=()) -> pd.Series:
     return hold_reasons(df, data, include) != ""
 
 
+def unknown_ai_hold(df: pd.DataFrame, reasons: pd.Series) -> dict:
+    """How many news and blog items are held because nobody has checked their outlet's AI use, from how many
+    outlets, and how much news is left for Claude to read. digest and report both say this out loud."""
+    news = (is_news(df) | is_blog(df)) if len(df) else pd.Series(False, index=df.index)
+    held = df[reasons == "unknown"]
+    outlets = held["url"].map(domain_of).replace("", "unnamed").value_counts() if len(held) else pd.Series(dtype=int)
+    return {"items": int(len(held)), "outlets": int(len(outlets)), "top": [str(x) for x in outlets.index[:10]],
+            "news_total": int(news.sum()), "news_readable": int((news & (reasons == "")).sum())}
+
+
+def unknown_ai_text(u: dict, command: str = "digest --include-unknown-ai") -> str:
+    """One plain sentence on the unknown-AI hold, for the reading packet, the terminal and the report."""
+    names = ", ".join(u["top"][:6]) + (" and others" if u["outlets"] > 6 else "")
+    return (f"{u['items']:,} news and blog items from {u['outlets']:,} outlets ({names}) were held back from the text "
+            f"the AI assistant reads, because nobody has checked what their terms say about AI use. "
+            + (f"Only {u['news_readable']:,} of {u['news_total']:,} news and blog items were" if u["news_readable"]
+               else f"None of the {u['news_total']:,} news and blog items was")
+            + f" left to read. The held items still "
+            f"count in the figures. To include them, read the outlets' terms and set ai_use in the terms register, "
+            f"or run {command}.")
+
+
 MODEL_SKIP_TEXT = {"terms": "their terms forbid AI use",
                    "robots": "their robots.txt says no to AI use",
                    "youtube": "YouTube's developer policies forbid new metrics from its data without YouTube's approval "
@@ -5354,6 +5376,17 @@ def build_pdf(data_dir, blog_path, out_path, title=None, author="", full=False, 
         block.append(("p", expl_all.get(px + n, "")))
         p1.append(("keep", block))
 
+    held_file = Path(data_dir) / "outputs" / HELD_FILE
+    if held_file.exists():
+        held = json.loads(held_file.read_text())
+    else:
+        reasons = hold_reasons(df, data_dir)
+        held = {"by_reason": reasons.value_counts().drop("", errors="ignore").to_dict(), "unknown_ai": unknown_ai_hold(df, reasons)}
+    unknown_ai = held.get("unknown_ai") or {}
+    unknown_note = unknown_ai_text(unknown_ai, "digest --include-unknown-ai, then report again") if unknown_ai.get("items") else ""
+    if unknown_note and full and fmt == "pdf":
+        p1.append(("h2", "About the data"))
+        p1.append(("p", unknown_note))
     if not full or fmt != "pdf":
         # the data behind the post, in brief, since Part 2 is left out
         p1.append(("h2", "About the data"))
@@ -5369,12 +5402,13 @@ def build_pdf(data_dir, blog_path, out_path, title=None, author="", full=False, 
                     last[m["platform"]] = m
                 notes += [f"{k}: {(m.get('error') or m['status'])[:140]}" for k, m in last.items()
                           if m.get("status") != "ok" and k not in {"purge", "fetch-text", "videos"}]
-        held_file = Path(data_dir) / "outputs" / HELD_FILE
-        held = json.loads(held_file.read_text()) if held_file.exists() else {"by_reason": hold_reasons(df, data_dir).value_counts().drop("", errors="ignore").to_dict()}
-        n_barred = int(sum(held.get("by_reason", {}).values()))
-        if n_barred:
-            why = ", ".join(f"{n:,} because {HOLD_TEXT.get(k, k)}" for k, n in held["by_reason"].items())
-            p1.append(("small", f"{n_barred:,} items were counted here and kept out of the material the AI assistant read: {why}."))
+        other = {k: n for k, n in held.get("by_reason", {}).items() if k != "unknown"}
+        if unknown_note:
+            p1.append(("p", unknown_note))
+        if other:
+            why = ", ".join(f"{n:,} because {HOLD_TEXT.get(k, k)}" for k, n in other.items())
+            p1.append(("small", f"{sum(other.values()):,} more items were counted here and kept out of the material the "
+                                f"AI assistant read: {why}."))
         contact = load_study(data_dir).get("deletion_contact")
         if contact:
             p1.append(("small", f"To ask for an item about you to be removed from this study's data, contact {contact}."))
@@ -6693,7 +6727,11 @@ def cmd_digest(a):
     barred = reasons != ""
     by_reason = reasons[barred].value_counts().to_dict()
     held = {k: df.loc[reasons == k, "url"].map(domain_of).value_counts() for k in by_reason}
-    (out / HELD_FILE).write_text(json.dumps({"by_reason": by_reason, "include": list(include)}, indent=1))
+    unknown = unknown_ai_hold(df, reasons)
+    (out / HELD_FILE).write_text(json.dumps({"by_reason": by_reason, "include": list(include), "unknown_ai": unknown}, indent=1))
+    if unknown["items"]:
+        log.warning("HELD BACK: " + unknown_ai_text(unknown, f"digest --data {a.data} --include-unknown-ai"))
+        log.warning("Ask the user whether to include them before writing the blog post.")
     refs = sorted({d for d in df.loc[~barred, "url"].map(domain_of).unique() if d and outlet_signals(d, a.data).get("reference")})
     df = df[~barred].copy()
     df["created_at"] = pd.to_datetime(df["created_at"], utc=True)
@@ -6720,12 +6758,16 @@ def cmd_digest(a):
               if len(df) else "No post may be read here. Every item is held for one of the reasons below."), "",
              "Read all of it before opening summary.json. Note storylines, news pegs, voices, positions, "
              "claims to check, surprises and absences in outputs/notes.md.", ""]
+    if unknown["items"]:
+        lines += ["## Held back: news whose AI use nobody has checked", "", unknown_ai_text(unknown), "",
+                  "Before you write the blog post, tell the user these numbers and ask whether to go ahead without "
+                  "these items, to fill in the outlets' terms first, or to run digest --include-unknown-ai.", ""]
     for k, counts in held.items():
         names = ", ".join(x or "unnamed" for x in counts.index[:8]) + (" and others" if len(counts) > 8 else "")
+        if k == "unknown":
+            continue
         lines += [f"{int(counts.sum()):,} items are left out of this packet because {HOLD_TEXT[k]} ({names})."
                   + (" Pass digest --include-claude-blocked to read them." if k == "claude" else "")
-                  + (" Read their terms and set ai_use in the terms register, or pass digest --include-unknown-ai "
-                     "to read them anyway." if k == "unknown" else "")
                   + (" Pass digest --include-mastodon to read them." if k == "mastodon" else ""), ""]
     if held:
         lines += ["The items left out still count in the numbers. Don't quote or summarise them.", ""]
@@ -6793,6 +6835,9 @@ def cmd_digest(a):
     path = out / "reading_packet.md"
     path.write_text("\n".join(lines), encoding="utf-8")
     print(f"{path} ({len(lines):,} lines)")
+    if unknown["items"]:
+        print(f"Held back: {unknown['items']:,} news and blog items from {unknown['outlets']:,} outlets whose AI use nobody "
+              f"has checked. Ask the user before writing the blog post.")
 
 
 def cmd_videos(a):
@@ -8836,6 +8881,7 @@ def _selftest_run(tmp: Path):
     md = build_pdf(tmp, blog, out / "report.md", fmt="md")
     mtxt = md.read_text(encoding="utf-8")
     assert "Key figures" in mtxt and "About the data" in mtxt and "Word network" in mtxt and "Tone of coverage" in mtxt
+    assert "nobody has checked what their terms say about AI use" in mtxt and "then report again" in mtxt, "the unknown-AI hold is said out loud"
     imgs = re.findall(r"!\[[^\]]*\]\(([^)]+)\)", mtxt)
     assert len(imgs) >= len(REQUIRED_FIGURES) and all((md.parent / i).exists() for i in imgs), imgs
     hp = build_pdf(tmp, blog, out / "report.html", fmt="html")
@@ -8899,6 +8945,17 @@ def _selftest_run(tmp: Path):
     ai_packet = (ai_dir / "reading_packet.md").read_text()
     assert "forbid AI use (apnews.com)" in ai_packet and "held-out" not in ai_packet
     assert "--include-unknown-ai" in ai_packet, "outlets whose AI use nobody has checked are held by default"
+    ho = json.loads((ai_dir / HELD_FILE).read_text())["unknown_ai"]
+    if ho["items"]:
+        assert "## Held back: news whose AI use nobody has checked" in ai_packet and "ask whether" in ai_packet
+        assert ho["news_readable"] < ho["news_total"] and ho["outlets"] >= 1
+        assert "nobody has checked what their terms say about AI use" in unknown_ai_text(ho)
+    uh = unknown_ai_hold(pd.DataFrame({"url": ["https://punchng.com/a", "https://punchng.com/b", "https://www.citinewsroom.com/c",
+                                               "https://bsky.app/profile/a/post/1"],
+                                       "platform": ["news", "news", "news", "bluesky"], "kind": ["article", "article", "article", "post"],
+                                       "author_handle": ["", "", "", "a"]}),
+                         pd.Series(["unknown", "unknown", "", ""]))
+    assert uh == {"items": 2, "outlets": 1, "top": ["punchng.com"], "news_total": 3, "news_readable": 1}, uh
     # a news-only study whose every outlet is held still gets a packet that says why
     nd = tmp / "allheld" / "outputs"
     nd.mkdir(parents=True)
