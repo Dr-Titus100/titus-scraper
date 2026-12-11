@@ -52,7 +52,7 @@ from pathlib import Path
 import pandas as pd
 
 log = logging.getLogger("titus_scraper")
-VERSION = "2.4.0"
+VERSION = "2.5.0"
 CONTACT_ENV = "TITUS_SCRAPER_CONTACT"
 
 

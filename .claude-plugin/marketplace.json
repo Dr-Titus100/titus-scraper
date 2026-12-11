@@ -10,7 +10,7 @@
       "name": "titus-scraper",
       "source": "./",
       "description": "Studies a hashtag, topic or public account across public social posts, world news sites and blogs, audits the data, analyses the text and writes a news-style blog post with its key figures in one PDF. Public sources only.",
-      "version": "2.4.0",
+      "version": "2.5.0",
       "category": "research"
     }
   ]
