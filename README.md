@@ -39,7 +39,7 @@ When a source needs a key or login that isn't set, the run skips it and carries 
 - `purge` for platform retention rules and deletion requests, reaching the tables, packets and caches built from the deleted posts. Reports and blog drafts already written must be rebuilt
 - `recheck` before publishing, to drop posts that were deleted since collection
 - `export`, which writes the only folder meant to be shared: the report and aggregate tables with small counts hidden
-- An ethics review recorded at setup (`init --ethics`), and a retention period that every command enforces
+- An ethics review recorded at setup (`init --ethics`), and a retention period that every command enforces when it runs. `purge --expired` applies it from a daily scheduled job, so a folder nobody opens is purged too
 - A terms register for the news outlets, and checks for machine-readable opt-outs (TDMRep, RSL licences, `noai` and `noindex`)
 - One policy file: the terms register also holds the blocked list, so the two can't disagree
 - `policy-audit`, which lists every source's approval, expiry, retention and hosts without sending a request, and `policy-refresh`, which reads robots.txt and the terms pages again and records their dates and hashes
