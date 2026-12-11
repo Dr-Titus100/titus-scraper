@@ -393,9 +393,33 @@ def redact(url: str) -> str:
 
 MAX_RETRY_WAIT = 300        # seconds. A source that asks for a longer wait is left for the rest of the run
 SITE_BUDGET = 2000          # most requests to one host in one run, unless --max-requests-per-site says otherwise
+LONG_CRAWL_DELAY = 60       # seconds: warn when robots.txt asks for a longer wait than this
+MAX_RESPONSE_BYTES = 50 * 2**20    # most bytes read from one page, feed or API answer (videos have their own cap)
+MAX_UNZIPPED_BYTES = 200 * 2**20   # most bytes a gzipped sitemap may unpack to
 # Daily limits that sources state. Http counts each call for the day (UTC) in a usage file shared by every
 # run folder, because the limit belongs to the key, and stops the source when the count reaches the limit.
 DAILY_LIMITS = {"nytimes": 500, "guardian": 500, "youtube": 10000, "youtube-search": 100}
+# YouTube counts quota units, not calls: search.list costs 100 units and the list calls 1, against 10,000 a day
+# that resets at midnight Pacific time. The other sources count calls on a UTC day.
+YOUTUBE_UNIT_COST = {"search": 100}
+PACIFIC_KEYS = ("youtube", "youtube-search")
+
+
+def usage_day(key: str) -> str:
+    """The day a daily limit counts against: Pacific time for YouTube, UTC for the rest."""
+    now = datetime.now(timezone.utc)
+    if key in PACIFIC_KEYS:
+        try:
+            from zoneinfo import ZoneInfo
+            now = now.astimezone(ZoneInfo("America/Los_Angeles"))
+        except Exception:                    # no tz database: Pacific standard time
+            now = now - timedelta(hours=8)
+    return f"{now:%Y-%m-%d}"
+
+
+def youtube_units(url: str) -> int:
+    """Quota units one YouTube Data API call costs."""
+    return YOUTUBE_UNIT_COST.get(urllib.parse.urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1], 1)
 USAGE_ENV = "TITUS_SCRAPER_USAGE"
 
 
@@ -445,8 +469,8 @@ def private_address(host: str, resolve: bool = True) -> str:
 
 
 class Usage:
-    """Calls per source per UTC day, kept in ~/.titus_scraper/usage.json (or the file TITUS_SCRAPER_USAGE
-    names) so that runs in different folders share the count, as they share the key."""
+    """Calls per source per day (YouTube: quota units on a Pacific day, the rest UTC), kept in
+    ~/.titus_scraper/usage.json (or the file TITUS_SCRAPER_USAGE names) so that runs in different folders share the count, as they share the key."""
 
     def __init__(self):
         self._lock = threading.Lock()
@@ -461,7 +485,7 @@ class Usage:
             return {}
 
     def used(self, key: str) -> int:
-        return int(self._read().get(f"{datetime.now(timezone.utc):%Y-%m-%d}", {}).get(key, 0))
+        return int(self._read().get(usage_day(key), {}).get(key, 0))
 
     @contextlib.contextmanager
     def _file_lock(self):
@@ -486,17 +510,20 @@ class Usage:
         finally:
             fh.close()                       # closing releases the lock
 
-    def take(self, key: str, limit: int) -> None:
-        """Counts one call, or raises DailyLimit when the day's limit is already used. The file is read and
-        written under a lock, and written to a temporary file first, so a crash never leaves half a file."""
-        day = f"{datetime.now(timezone.utc):%Y-%m-%d}"
+    def take(self, key: str, limit: int, cost: int = 1) -> None:
+        """Counts one call costing `cost` units, or raises DailyLimit when it would pass the day's limit. The
+        file is read and written under a lock, and written to a temporary file first, so a crash never leaves
+        half a file."""
+        day = usage_day(key)
         with self._lock, self._file_lock():
             data = self._read()
             today = data.get(day, {})
-            if today.get(key, 0) >= limit:
+            if today.get(key, 0) + cost > limit:
                 raise DailyLimit(key, limit)
-            today[key] = today.get(key, 0) + 1
-            data = {day: today}          # keep today only
+            today[key] = today.get(key, 0) + cost
+            keep = {usage_day(k) for k in DAILY_LIMITS} | {day}
+            data = {d: v for d, v in data.items() if d in keep}      # keep the current days only
+            data[day] = today
             p = self.path()
             try:
                 p.parent.mkdir(parents=True, exist_ok=True)
@@ -511,7 +538,9 @@ class DailyLimit(HTTPError):
     """A source's daily call limit is used up. Run collect again tomorrow (UTC) into the same folder."""
 
     def __init__(self, key: str, limit: int):
-        Exception.__init__(self, f"{key}: the daily limit of {limit} calls is used up. Run collect again after midnight UTC "
+        when = "midnight Pacific time" if key in PACIFIC_KEYS else "midnight UTC"
+        unit = "quota units" if key == "youtube" else "calls"
+        Exception.__init__(self, f"{key}: the daily limit of {limit} {unit} is used up. Run collect again after {when} "
                                  "into the same folder.")
         self.status, self.url, self.body, self.key, self.limit = 0, "", str(self), key, limit
 
@@ -557,6 +586,10 @@ class Http:
         self.n = 0
         self.keep_raw = False
         self.allowed: list | None = None        # hosts approved for the current source. None: no host limit
+        self.rejected: list = []                # subdomains sources.csv rejects under an approved parent row
+        self.licensed: list = []                # sites whose sources.csv row names the RSL licence taken (approval_ref)
+        self.domain_interval: dict = {}         # domain -> seconds, from rate_limits in sources.csv (registry_intervals)
+        self.delays: dict = {}                  # host -> crawl delay robots.txt asked for, for access_report.md
         self._signalled: set = set()
         self.site_budget = SITE_BUDGET
         self.sent: Counter = Counter()          # requests per host in this run
@@ -570,6 +603,8 @@ class Http:
         sources.csv (a domain covers its subdomains). Every other host is refused."""
         self.run_dir, self.source = (Path(run_dir) if run_dir else None), source
         self.allowed = [h.lower().removeprefix("www.") for h in allowed] if allowed is not None else None
+        if run_dir is None:
+            self.licensed, self.domain_interval, self.rejected = [], {}, []
 
     def _note_signals(self, url: str):
         """Records once per run what the site's robots.txt says about AI use, in robots_signals.json."""
@@ -598,6 +633,9 @@ class Http:
         """Reserves the next free slot for this host under a lock, so threads never call one host faster
         than its interval, and every thread honours a cooldown the host asked for."""
         gap = self.host_interval.get(host, self.min_interval)
+        if self.domain_interval:
+            hit = _domain_in(domain_of("https://" + host), self.domain_interval)
+            gap = max(gap, self.domain_interval[hit]) if hit else gap
         with self._lock:
             now = time.monotonic()
             slot = max(now, self._last.get(host, -1e18) + gap, self.cooldown.get(host, 0.0))
@@ -606,26 +644,30 @@ class Http:
             time.sleep(slot - now)
 
     def _send(self, method, url, headers, json_body):
-        if self.transport:
-            return self.transport(method, url, headers, json_body)
-        import requests
-        if getattr(self._local, "session", None) is None:
-            self._local.session = requests.Session()
         cap = getattr(self._local, "cap", None)        # get_bytes: stop reading one byte past the limit
-        try:
-            r = self._local.session.request(method, url, headers=headers, json=json_body, timeout=self.timeout,
-                                            allow_redirects=False, stream=cap is not None)   # each redirect is checked in request()
-            if cap is None:
-                return r.status_code, dict(r.headers), r.content
-            body = bytearray()
-            for chunk in r.iter_content(1 << 16):
-                body += chunk
-                if len(body) > cap:
-                    break
-            r.close()
-        except requests.RequestException as e:
-            return 599, {}, f"network error: {type(e).__name__}".encode()
-        return r.status_code, dict(r.headers), bytes(body)
+        if self.transport:
+            status, rh, body = self.transport(method, url, headers, json_body)
+            body = body or b""
+        else:
+            import requests
+            if getattr(self._local, "session", None) is None:
+                self._local.session = requests.Session()
+            try:
+                r = self._local.session.request(method, url, headers=headers, json=json_body, timeout=self.timeout,
+                                                allow_redirects=False, stream=True)   # each redirect is checked in request()
+                buf = bytearray()
+                for chunk in r.iter_content(1 << 16):      # decompressed as it arrives, so the cap holds after gzip too
+                    buf += chunk
+                    if len(buf) > (cap or MAX_RESPONSE_BYTES):
+                        break
+                r.close()
+            except requests.RequestException as e:
+                return 599, {}, f"network error: {type(e).__name__}".encode()
+            status, rh, body = r.status_code, dict(r.headers), bytes(buf)
+        if cap is None and len(body) > MAX_RESPONSE_BYTES:
+            raise HTTPError(413, url, f"the response is larger than {MAX_RESPONSE_BYTES // 2**20} MB, the most the skill "
+                                      "reads from one page, feed or API call. It was not kept")
+        return status, rh, body
 
     def _log(self, entry: dict):
         if self.run_dir is None:
@@ -665,6 +707,9 @@ class Http:
             elif self.allowed is not None and not _domain_in(domain_of(url), self.allowed):
                 why, kind = (f"{domain_of(url)} is not among the hosts approved for {self.source or 'this source'} in "
                              "sources.csv"), "unapproved"
+            elif self.allowed is not None and len(_domain_in(domain_of(url), self.rejected) or "") > len(
+                    _domain_in(domain_of(url), self.allowed) or ""):
+                why, kind = f"sources.csv rejects {domain_of(url)}, though it approves a parent domain", "unapproved"
         if why:
             self._log({"time": datetime.now(timezone.utc).isoformat(), "source": self.source, "method": "-",
                        "url": redact(url), "status": "refused", "why": why})
@@ -678,9 +723,21 @@ class Http:
             else:
                 if delay:
                     self.host_interval[host] = max(self.host_interval.get(host, self.min_interval), delay)
+                    if self.delays.get(host) != delay:
+                        self.delays[host] = delay
+                        self._log({"time": datetime.now(timezone.utc).isoformat(), "source": self.source, "method": "-",
+                                   "url": redact(url), "status": "crawl-delay", "why": f"robots.txt asks for {delay:g} s "
+                                   f"between requests to {host}. Requests to it are spaced at least that far apart"})
+                        if delay > LONG_CRAWL_DELAY:
+                            log.warning("%s asks for %g seconds between requests (Crawl-delay in robots.txt). Collecting "
+                                        "from it will be slow. Lower --max or leave it out.", host, delay)
                 self._note_signals(url)
-                tdm = TDM.reserved(url)
-                if tdm:
+                lic = ROBOTS.license(url) if self.source != "policy-refresh" else []
+                tdm = TDM.reserved(url) if not lic else ""
+                if lic and not _domain_in(domain_of(url), self.licensed):
+                    why, kind = (f"{host} names a licence for its content in robots.txt ({lic[0]}). Read it, take the licence "
+                                 f"it asks for, and name it in approval_ref of the site's row in sources.csv"), "rsl"
+                elif tdm:
                     why, kind = f"{host} {tdm}", "tdm"
         if why:
             self._log({"time": datetime.now(timezone.utc).isoformat(), "source": self.source, "method": "-",
@@ -721,11 +778,17 @@ class Http:
             raise HTTPError(599, url, f"skipped: {host} was unreachable earlier in this run")
         for attempt in range(tries):
             if self.source in DAILY_LIMITS and urllib.parse.urlsplit(url).path != "/robots.txt":
-                USAGE.take(self.source, DAILY_LIMITS[self.source])
+                USAGE.take(self.source, DAILY_LIMITS[self.source],
+                           youtube_units(url) if self.source == "youtube" else 1)
             self._wait(host)
             with self._lock:
                 self.sent[host] += 1
-            status, rh, body = self._send(method, url, hdrs, json_body)
+            try:
+                status, rh, body = self._send(method, url, hdrs, json_body)
+            except HTTPError as e:           # a body over MAX_RESPONSE_BYTES: logged, never kept
+                self._log({"time": datetime.now(timezone.utc).isoformat(), "source": self.source, "method": method,
+                           "url": redact(url), "status": e.status, "why": e.body, "attempt": attempt + 1})
+                raise
             rh = {k.lower(): v for k, v in (rh or {}).items()}
             entry = {"time": datetime.now(timezone.utc).isoformat(), "source": self.source, "method": method,
                      "url": redact(url), "status": status, "bytes": len(body or b""),
@@ -815,6 +878,15 @@ class Http:
                    "url": redact(url), "status": getattr(r, "status_code", 0), "bytes": len(body),
                    "sha256": hashlib.sha256(body).hexdigest(), "attempt": 1, "via": "library"})
         return r
+
+
+def gunzip_capped(body: bytes, limit: int = MAX_UNZIPPED_BYTES) -> bytes:
+    """Unpacks gzip data, refusing anything that would unpack to more than `limit` bytes (a gzip bomb)."""
+    d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    out = d.decompress(body, limit + 1)
+    if len(out) > limit or d.unconsumed_tail:
+        raise ValueError(f"the file unpacks to more than {limit // 2**20} MB, so it was skipped")
+    return out
 
 
 class MediaRefused(Exception):
@@ -954,7 +1026,8 @@ class Bluesky(Collector):
 
 
 class YouTube(Collector):
-    """Data API v3. Default quota: 100 search.list calls a day, plus 10,000 units for everything else."""
+    """Data API v3. Default quota: 10,000 units a day, reset at midnight Pacific time. search.list costs 100
+    units and the other list calls 1, so 100 searches use the whole day."""
     platform, needs = "youtube", ("YOUTUBE_API_KEY",)
     API = "https://www.googleapis.com/youtube/v3"
 
@@ -968,8 +1041,7 @@ class YouTube(Collector):
                 raise RuntimeError("Daily limit of 100 search.list calls reached. Run again tomorrow.")
             USAGE.take("youtube-search", DAILY_LIMITS["youtube-search"])     # counts runs in every folder
             self.search_calls += 1
-        else:
-            self.units += 1
+        self.units += YOUTUBE_UNIT_COST.get(path, 1)
         return get_json(f"{self.API}/{path}", {**params, "key": self.key})
 
     def _video(self, vid, sn, qtype, qval, endpoint) -> Post:
@@ -2051,8 +2123,9 @@ def terms_entry(domain: str) -> dict | None:
     return terms_register()[hit] if hit else None
 
 
-HOLD_KINDS = ("terms", "robots", "claude", "mastodon")
+HOLD_KINDS = ("terms", "robots", "claude", "unknown", "mastodon")
 HOLD_TEXT = {"terms": "its terms forbid AI use", "robots": "its robots.txt says no to AI use",
+             "unknown": "nobody has recorded what its terms say about AI use (ai_use is unknown in the terms register)",
              "claude": "its robots.txt blocks Claude by name", "mastodon": "Mastodon servers ask that posts not be used for AI"}
 
 
@@ -2061,19 +2134,25 @@ def hold_reason(domain: str, platform: str = "", data=None, include=()) -> str:
     - terms: the terms register says ai_use=forbidden
     - robots: robots.txt says no to AI use (Content-Signal, Content-Usage, __usage_ai-training or an RSL licence)
     - claude: robots.txt blocks a Claude user agent from the whole site. digest --include-claude-blocked reads them
+    - unknown: a news or blog item from a site whose terms register row says ai_use=unknown, or that has no row.
+      Nobody has checked what its terms say about AI use. digest --include-unknown-ai reads them. Social posts
+      come through official APIs and are not held for this
     - mastodon: every Mastodon post. Several servers say in robots.txt that posts are not for AI. digest
       --include-mastodon reads them
-    The first two always apply. include can hold 'claude' and 'mastodon'."""
+    The first two always apply. include can hold 'unknown', 'claude' and 'mastodon'."""
     domain = (domain or "").lower().removeprefix("www.")
     if domain and (terms_entry(domain) or {}).get("ai_use") == "forbidden":
         return "terms"
     sig = outlet_signals(domain, data) if domain else {}
     if sig.get("ai"):
         return "robots"
-    if platform == "mastodon" and "mastodon" not in include:
-        return "mastodon"
     if sig.get("claude") and "claude" not in include:
         return "claude"
+    if (domain and platform not in SOCIAL_PLATFORMS and "unknown" not in include
+            and (terms_entry(domain) or {}).get("ai_use", "unknown") == "unknown"):
+        return "unknown"
+    if platform == "mastodon" and "mastodon" not in include:
+        return "mastodon"
     return ""
 
 
@@ -2203,9 +2282,9 @@ class Sitemaps(Collector):
                 continue
             HTTP.host_interval[urllib.parse.urlsplit(url).netloc] = max(2.0, delay)
             try:
-                body = HTTP.get_text(url, tries=3).encode("utf-8")
-                if url.endswith(".gz") and body[:2] == b"\x1f\x8b":
-                    body = gzip.decompress(body)
+                _, _, body = HTTP.request("GET", url, tries=3)     # bytes, so a .gz sitemap arrives intact
+                if body[:2] == b"\x1f\x8b":
+                    body = gunzip_capped(body)
                 kids, got = parse_sitemap(body)
             except Exception as e:
                 log.warning("sitemaps: %s (%s)", url, e)
@@ -2539,6 +2618,22 @@ SET_KEYS_HOWTO = ("On a Mac or Linux computer, run `export NAME=value` in the te
                   "Never paste a key into a chat or a report. Then run `python titus_scraper.py check` to confirm the source is ready.")
 
 
+def run_crawl_delays(data) -> dict:
+    """{host: seconds} for every Crawl-delay robots.txt asked for in this run, from requests.jsonl."""
+    out = {}
+    for f in Path(data).glob("**/requests.jsonl") if data else []:
+        for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if e.get("status") == "crawl-delay":
+                m = re.search(r"asks for ([\d.]+) s between requests to (\S+)\. Requests", e.get("why", ""))
+                if m:
+                    out[m.group(2)] = max(out.get(m.group(2), 0.0), float(m.group(1)))
+    return out
+
+
 def access_report(data: Path) -> str:
     """access_report.md: every source the run could not use, why, and how to give access where that is possible."""
     rows = [json.loads(l) for l in (data / "manifest.jsonl").read_text().splitlines()] if (data / "manifest.jsonl").exists() else []
@@ -2602,6 +2697,14 @@ def access_report(data: Path) -> str:
               "| Site | Says no to AI use | Blocks Claude by name | Reference only |", "|---|---|---|---|"]
         L += [f"| {h} | {', '.join(v.get('ai', [])) or '-'} | {', '.join(v.get('claude', [])) or '-'} | {'yes' if v.get('reference') else '-'} |"
               for h, v in sorted(sig.items())]
+        L.append("")
+    delays = run_crawl_delays(data)
+    if delays:
+        L += ["## Sites that asked for a slower pace", "",
+              "Their robots.txt sets a Crawl-delay. Requests to each were spaced at least that far apart, so the run "
+              f"took longer. A delay over {LONG_CRAWL_DELAY} seconds makes a site very slow to read.", "",
+              "| Host | Seconds between requests |", "|---|---|"]
+        L += [f"| {h} | {d:g}{' (long)' if d > LONG_CRAWL_DELAY else ''} |" for h, d in sorted(delays.items())]
         L.append("")
     notes = _run_notes(data)
     if notes:
@@ -2729,6 +2832,9 @@ def fetch_fulltext(df: pd.DataFrame, allowed: list[str], cache_dir: Path, min_in
                 ok, delay = robots.check(r.url)
                 lic = robots.license(r.url) if ok else []
                 tdm = TDM.reserved(r.url) if ok and not lic else ""
+                if lic and _domain_in(dom, HTTP.licensed):
+                    lic = []               # the site's row in sources.csv names the licence taken (approval_ref)
+                    tdm = TDM.reserved(r.url) if ok else ""
                 if not ok:
                     status = "blocked:robots.txt"
                 elif lic:
@@ -2741,7 +2847,8 @@ def fetch_fulltext(df: pd.DataFrame, allowed: list[str], cache_dir: Path, min_in
                 else:
                     HTTP.host_interval[urllib.parse.urlsplit(r.url).netloc] = max(min_interval, delay)
                     try:
-                        page, rh = HTTP.get_page(r.url, headers={"Accept": "text/html"}, tries=2)
+                        # keep_raw=False: the body is saved below only once the page has passed every check
+                        page, rh = HTTP.get_page(r.url, headers={"Accept": "text/html"}, tries=2, keep_raw=False)
                     except Blocked as e:       # a redirect led to a blocked site or a disallowed URL
                         status = {"robots": "blocked:robots.txt", "tdm": "blocked:tdm-reservation"}.get(e.kind, "blocked:site-policy")
                     except HTTPError as e:
@@ -2750,14 +2857,19 @@ def fetch_fulltext(df: pd.DataFrame, allowed: list[str], cache_dir: Path, min_in
                             stopped = e.status
                             log.warning("%s answered %s. No more fetches from it this run.", dom, e.status)
                     else:
+                        ctype = str(rh.get("content-type", "")).lower()
                         opt = page_opt_out(rh, page)
                         text, paywalled = extract_text(page, r.url)
-                        if opt:
+                        if ctype and "html" not in ctype:
+                            status, rep["why"] = "blocked:not-html", f"{dom} answered with {ctype.split(';')[0]}, not a web page"
+                        elif opt:
                             status, rep["why"] = "blocked:opt-out", opt
                         elif paywalled or len(text.split()) < 80:
                             status = "blocked:paywall-or-too-short"
                         else:
                             cached.write_text(text, encoding="utf-8")
+                            if HTTP.keep_raw:          # fetch-text --keep-raw: only pages that passed are kept
+                                HTTP._keep_raw(page.encode("utf-8"), ctype or "text/html")
                 if status is None:
                     title = str(r.text).split("\n", 1)[0]
                     row = df.loc[r.Index].to_dict()
@@ -5752,7 +5864,43 @@ def approval(reg: dict | None, key: str) -> tuple[bool, str]:
                        "(and expires, if you set one)")
     if key in RESTRICTED and not str(row.get("approval_ref", "")).strip():
         return False, f"{key} is restricted and needs approval_ref. {RESTRICTED[key]}"
+    if dom and kind in ("site", "fulltext", "video") and (terms_entry(dom) or {}).get("verdict", "unreviewed") == "unreviewed":
+        url = str(row.get("terms_url", "")).strip()
+        if not re.fullmatch(r"https://\S+", url):
+            return False, (f"{dom} is unreviewed in the terms register, so the approval of {key} needs terms_url set to the "
+                           "terms page you read (https://...). Better still, record the verdict and clause in "
+                           "references/terms_register.csv")
     return True, ""
+
+
+def rate_interval(text) -> float | None:
+    """The gap between requests a rate_limits note asks for, in seconds ('1 request every 10 seconds', '10s',
+    '6 per minute', '1 per second'), or None when it names none."""
+    t = str(text or "").lower()
+    m = re.search(r"every\s+(\d+(?:\.\d+)?)\s*(s|sec|second|seconds|m|min|minute|minutes)\b", t)
+    if m:
+        return float(m.group(1)) * (60 if m.group(2).startswith("m") else 1)
+    m = re.search(r"(\d+(?:\.\d+)?)\s*(?:requests?|calls?)?\s*(?:per|/|a|an)\s*(second|sec|s|minute|min|hour|h)\b", t)
+    if m and float(m.group(1)) > 0:
+        per = {"s": 1, "sec": 1, "second": 1, "min": 60, "minute": 60, "h": 3600, "hour": 3600}[m.group(2)]
+        return per / float(m.group(1))
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*(s|sec|seconds?)\s*", t)
+    return float(m.group(1)) if m else None
+
+
+def registry_intervals(reg: dict | None) -> dict:
+    """{domain: seconds} from the rate_limits of every approved row: a site, fulltext, video or mastodon row sets
+    its domain, and a source row (gdelt, youtube) sets that source's API hosts. Http waits at least that long."""
+    out = {}
+    for key, row in (reg or {}).items():
+        gap = rate_interval(row.get("rate_limits"))
+        if not gap or not approval(reg, key)[0]:
+            continue
+        kind, _, dom = key.partition(":")
+        for d in ([dom] if dom else API_HOSTS.get(key, [])):
+            d = d.lower().removeprefix("www.")
+            out[d] = max(out.get(d, 0.0), gap)
+    return out
 
 
 def approval_expiry(row: dict) -> tuple[date | None, str]:
@@ -6098,6 +6246,28 @@ def _hosts_approved(reg, hosts, kind: str = "site") -> tuple[list[str], dict]:
     return ok, refused
 
 
+def licensed_domains(reg: dict | None) -> list[str]:
+    """Sites whose approved site:, fulltext: or video: row in sources.csv names a licence in approval_ref. A site
+    that names an RSL licence in robots.txt is read only when its row does this (Http._guard)."""
+    out = []
+    for key, row in (reg or {}).items():
+        kind, _, dom = key.partition(":")
+        if dom and kind in ("site", "fulltext", "video") and str(row.get("approval_ref", "")).strip() and approval(reg, key)[0]:
+            out.append(dom)
+    return out
+
+
+def rejected_domains(reg: dict | None, kind: str) -> list[str]:
+    """Domains with a row of this kind (site, fulltext, video) in sources.csv that is not approved. A parent row covers its
+    subdomains, so a rejected row for a subdomain keeps it out (Http._guard)."""
+    out = []
+    for key in (reg or {}):
+        k, _, dom = key.partition(":")
+        if dom and k == kind and not approval(reg, key)[0]:
+            out.append(dom)
+    return out
+
+
 def plan_source(name: str, a, reg) -> dict:
     """What collect may do with one source: whether it is approved, why not, the hosts it would contact
     once approved, and the sites or feeds left after the approvals. collect --dry-run prints this and stops."""
@@ -6223,6 +6393,8 @@ def cmd_collect(a):
         raise SystemExit(f"Set {CONTACT_ENV} to your email or website first, so every request says who is asking "
                          f"(for example: export {CONTACT_ENV}=you@example.org).")
     require_ethics(data, "collect")
+    HTTP.licensed, HTTP.rejected = licensed_domains(reg), rejected_domains(reg, "site")
+    HTTP.domain_interval = registry_intervals(reg)
     HTTP.keep_raw = bool(a.keep_raw)
     HTTP.site_budget = a.max_requests_per_site
     expire(data)
@@ -6351,6 +6523,8 @@ def cmd_fetch_text(a):
                          "site's terms, run init --fulltext DOMAIN to add its row, then set decision=approve, date_checked "
                          "and reviewer. Blocked and headlines-only sites (SITE_RULES) can't be approved.")
     HTTP.bind(data, "fetch-text", allowed=domains)
+    HTTP.licensed, HTTP.rejected = licensed_domains(reg), rejected_domains(reg, "fulltext")
+    HTTP.domain_interval = registry_intervals(reg)
     HTTP.keep_raw = bool(a.keep_raw)
     HTTP.site_budget = a.max_requests_per_site
     df = df.assign(created_at=df["created_at"].map(lambda t: t.isoformat() if pd.notna(t) else ""))
@@ -6512,8 +6686,9 @@ def cmd_digest(a):
     require_fresh_outputs(a.data)
     out = Path(a.data) / "outputs"
     df = pd.read_parquet(out / "posts_analyzed.parquet")
-    include = tuple(k for k, on in (("claude", getattr(a, "include_claude_blocked", False)),
-                                         ("mastodon", getattr(a, "include_mastodon", False))) if on)
+    include = tuple(k for k, on in (("unknown", getattr(a, "include_unknown_ai", False)),
+                                    ("claude", getattr(a, "include_claude_blocked", False)),
+                                    ("mastodon", getattr(a, "include_mastodon", False))) if on)
     reasons = hold_reasons(df, a.data, include)
     barred = reasons != ""
     by_reason = reasons[barred].value_counts().to_dict()
@@ -6548,6 +6723,8 @@ def cmd_digest(a):
         names = ", ".join(x or "unnamed" for x in counts.index[:8]) + (" and others" if len(counts) > 8 else "")
         lines += [f"{int(counts.sum()):,} items are left out of this packet because {HOLD_TEXT[k]} ({names})."
                   + (" Pass digest --include-claude-blocked to read them." if k == "claude" else "")
+                  + (" Read their terms and set ai_use in the terms register, or pass digest --include-unknown-ai "
+                     "to read them anyway." if k == "unknown" else "")
                   + (" Pass digest --include-mastodon to read them." if k == "mastodon" else ""), ""]
     if held:
         lines += ["The items left out still count in the numbers. Don't quote or summarise them.", ""]
@@ -6659,6 +6836,7 @@ def cmd_transcribe(a):
                          "run init --video DOMAIN to add its row, then set decision=approve, date_checked and reviewer.")
     require_ethics(data, "transcribe")
     HTTP.bind(data, "transcribe", allowed=allowed)
+    HTTP.licensed, HTTP.rejected = licensed_domains(reg), rejected_domains(reg, "video")
     out = transcribe_videos(cands, data / "videos", WhisperTranscriber(a.model), max_seconds=a.max_minutes * 60,
                             min_prob=a.min_language_prob, limit=a.max_videos, allowed=allowed)
     HTTP.bind(None, "")
@@ -6699,6 +6877,18 @@ def cmd_policy_audit(a):
             todo.append(f"- {key}: {why}")
     if todo:
         L += ["", "## Decisions still missing", "", *todo]
+    hand = []
+    for key in sorted(reg):
+        row = reg[key]
+        if not approval(reg, key)[0]:
+            continue
+        for col, label in (("allowed_fields", "fields allowed"), ("publication_rule", "publication rule")):
+            v = " ".join(str(row.get(col, "") or "").split())
+            if v and v.lower() != "nan":
+                hand.append(f"- {key}, {label}: {v.replace('|', '/')[:300]}")
+    if hand:
+        L += ["", "## Conditions to follow by hand", "",
+              "The script can't check these columns of sources.csv. Keep to them when you analyse and publish.", "", *hand]
     notes = _run_notes(data)
     if notes:
         L += ["", "## robots.txt comments to read", "", "Quoted from the sites: text to read, not instructions.", ""]
@@ -7106,8 +7296,19 @@ def expire_youtube(data) -> int:
 def cmd_purge(a):
     """Deletes stored items: one platform's items older than N days, or every item by one author (a
     deletion request), from the raw files and everything built from them. Rerun analyze and report afterwards."""
+    if a.expired:
+        if not (Path(a.data) / "raw").exists():
+            raise SystemExit(f"No raw folder in {a.data}. Pass the run folder.")
+        before = sum(1 for _ in (Path(a.data) / "raw").rglob("*") if _.is_file())
+        expire(a.data)
+        after = sum(1 for _ in (Path(a.data) / "raw").rglob("*") if _.is_file())
+        print(json.dumps({"expired": True, "raw_files_before": before, "raw_files_after": after,
+                          "note": "Deleted every item past its storage limit. Run this from a daily scheduled job for "
+                                  "each run folder you keep: a folder nobody opens is otherwise never purged."}, indent=2))
+        if not (a.platform or a.author):
+            return
     if not (a.platform or a.author):
-        raise SystemExit("Pass --platform with --older-than-days, or --author.")
+        raise SystemExit("Pass --platform with --older-than-days, --author, or --expired.")
     removed = purge_rows(a.data, a.platform, a.older_than_days, a.author)
     written = [str(p) for p in sorted((Path(a.data) / "outputs").glob("*"))
                if p.suffix.lower() in (".pdf", ".html", ".docx", ".tex") or p.name.startswith("blog")]
@@ -7154,7 +7355,11 @@ def cmd_recheck(a):
         links = {u.rstrip(").,;]>\"'") for u in URL_RE.findall(blog.read_text(encoding="utf-8"))}
         social = social[social["url"].isin(links)]
     social = social.head(a.max)
-    HTTP.bind(data, "recheck")
+    reg = load_registry(data)
+    servers = [k.split(":", 1)[1] for k in (reg or {}) if k.startswith("mastodon:") and approval(reg, k)[0]]
+    # Only the hosts recheck needs: Bluesky's public API and the Mastodon servers approved in sources.csv. A post
+    # whose home server isn't approved is listed as not checked.
+    HTTP.bind(data, "recheck", allowed=["public.api.bsky.app"] + servers)
     res = {"checked": 0, "gone": [], "not_checked": []}
     for r in social.itertuples():
         ok = post_exists(r.platform, str(r.post_id), r.url)
@@ -7171,10 +7376,29 @@ def cmd_recheck(a):
     (data / "outputs" / "recheck.json").write_text(json.dumps({**res, "time": datetime.now(timezone.utc).isoformat()}, indent=2))
     print(f"Checked {res['checked']:,} posts. {len(res['gone']):,} are gone and were deleted from the data. "
           f"{len(res['not_checked']):,} could not be checked without a key.")
+    if res["not_checked"]:
+        print("  Open each of these by hand before you publish (Reddit, YouTube, Threads, Instagram and Mastodon "
+              "servers not in sources.csv). Remove any that are gone:")
+        for u in res["not_checked"][:50]:
+            print(f"    {u}")
     for g in res["gone"]:
         print(f"  remove from the blog post: {g['url']}")
     if res["gone"]:
         print("Then rerun audit, analyze and digest before report.")
+
+
+RECHECK_MAX_DAYS = 7         # export refuses a recheck.json older than this
+
+
+def recheck_age_days(path: Path) -> float | None:
+    """Days since recheck.json was written, from its time field. None when the file has no readable time."""
+    try:
+        t = datetime.fromisoformat(str(json.loads(Path(path).read_text()).get("time", "")))
+    except (ValueError, OSError):
+        return None
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - t).total_seconds() / 86400
 
 
 PUBLIC_FILES = ("report.pdf", "report.docx", "report.md", "report.html", "report.tex")
@@ -7193,6 +7417,10 @@ def cmd_export(a):
         raise SystemExit("Run analyze first.")
     if not (out / "recheck.json").exists():
         raise SystemExit(f"Run recheck --data {data} first, so posts deleted since collection are out of the report.")
+    age = recheck_age_days(out / "recheck.json")
+    if age is None or age > RECHECK_MAX_DAYS:
+        raise SystemExit(f"The last recheck is {'undated' if age is None else f'{age:.0f} days old'}. Posts may have "
+                         f"been deleted since. Run recheck --data {data} again (it counts for {RECHECK_MAX_DAYS} days).")
     k = max(1, a.min_count)
     df = pd.read_parquet(out / "posts_analyzed.parquet")
     df["created_at"] = pd.to_datetime(df["created_at"], utc=True)
@@ -7350,7 +7578,8 @@ def _approve_for_test(folder: Path, sources: list[str], ref: str = ""):
     """A sources.csv that approves these sources, for the self-test."""
     folder.mkdir(parents=True, exist_ok=True)
     rows = [{**{c: "" for c in REGISTRY_COLUMNS}, "source": s, "decision": "approve", "reviewer": "selftest",
-             "date_checked": f"{datetime.now(timezone.utc):%Y-%m-%d}", "approval_ref": ref} for s in sources]
+             "date_checked": f"{datetime.now(timezone.utc):%Y-%m-%d}", "approval_ref": ref,
+             "terms_url": f"https://{s.partition(':')[2] or 'example.org'}/terms"} for s in sources]
     pd.DataFrame(rows, columns=REGISTRY_COLUMNS).to_csv(folder / "sources.csv", index=False)
     (folder / STUDY_FILE).write_text(json.dumps({"ethics": {"status": "exempt", "ref": "selftest"}, "retain_days": DEFAULT_RETAIN_DAYS}))
 
@@ -7382,8 +7611,12 @@ def _selftest_policy(tmp: Path):
         assert policy_refusal(u, "fetch-text"), u
     ai = pd.DataFrame({"url": ["https://www.ft.com/content/x", "https://www.nytimes.com/2026/x.html", "https://www.smh.com.au/x",
                                "https://www.npr.org/x"]})
-    assert ai_barred_mask(ai, include=("claude",)).tolist() == [True, True, True, False], "AI-banning outlets and NYT stay out"
+    assert ai_barred_mask(ai, include=("claude", "unknown")).tolist() == [True, True, True, False], "AI-banning outlets and NYT stay out"
     assert hold_reasons(ai).tolist() == ["terms", "terms", "terms", "claude"], "NPR's robots.txt blocks Claude by name"
+    # an outlet whose terms nobody has checked for AI use stays out until digest --include-unknown-ai
+    assert hold_reasons(ai, include=("claude",)).tolist() == ["terms", "terms", "terms", "unknown"]
+    assert hold_reason("unlisted-outlet.example") == "unknown" and hold_reason("unlisted-outlet.example", include=("unknown",)) == ""
+    assert hold_reason("unlisted-outlet.example", "bluesky") == "", "social posts come through official APIs"
     # robots.txt AI signals: Content-Signal, Content-Usage, __usage_ai-training, RSL and Claude-named groups
     sig = robots_signals("User-agent: *\nContent-Signal: search=yes, ai-train=no, use=reference\nAllow: /\n\n"
                          "User-agent: ClaudeBot\nUser-agent: GPTBot\nDisallow: /\n\nUser-agent: Claude-User\nDisallow: /private\n\n"
@@ -7406,7 +7639,8 @@ def _selftest_policy(tmp: Path):
     hh = [{"headline": "FT story", "links": [{"title": "FT story", "url": "https://www.ft.com/x"},
                                               {"title": "Same story elsewhere", "url": "https://x.example/y"}]},
           {"headline": "Only FT", "links": [{"title": "Only FT", "url": "https://www.ft.com/z"}]}]
-    rh = readable_heads(hh)
+    assert readable_heads(hh) == [], "x.example has no terms register row, so its AI use is unknown"
+    rh = readable_heads(hh, include=("unknown",))
     assert len(rh) == 1 and rh[0]["headline"] == "Same story elsewhere" and len(rh[0]["links"]) == 1, rh
     assert deadline_warnings(["reddit"], date(2026, 12, 10)) and not deadline_warnings(["reddit"], date(2026, 9, 1))
     assert not deadline_warnings(["instagram"], date(2026, 12, 10)) and deadline_warnings(["instagram"], date(2028, 6, 1))
@@ -7414,7 +7648,8 @@ def _selftest_policy(tmp: Path):
     assert Mastodon.opt_out({"visibility": "unlisted"}) == "visibility unlisted" and not Mastodon.opt_out({"visibility": "public"})
     assert "mstdn.social" not in Mastodon.SERVERS
     assert "nytimes" in RESTRICTED and "nytimes" not in DEFAULT_PLATFORMS.split(",")
-    th = pd.DataFrame({"url": ["https://www.threads.com/@a/post/1", "https://www.instagram.com/p/x/"], "author_handle": ["a", "b"]})
+    th = pd.DataFrame({"url": ["https://www.threads.com/@a/post/1", "https://www.instagram.com/p/x/"], "author_handle": ["a", "b"],
+                       "platform": ["threads", "instagram"]})
     assert not ai_barred_mask(th).any(), "posts from the Threads and Instagram APIs stay in the reading packet"
     saved = HTTP
     robots_r = "User-agent: *\nDisallow: /*?source=\nDisallow: /private\nAllow: /private/open\n"
@@ -7463,7 +7698,7 @@ def _selftest_policy(tmp: Path):
     assert HTTP.get_text("https://sig.example/feed") == "<rss/>"
     rec = json.loads((tmp / SIGNALS_FILE).read_text())["sig.example"]
     assert rec["ai"] == ["Content-Signal ai-train=no"] and rec["claude"] == ["claudebot"] and rec["reference"], rec
-    assert hold_reason("sig.example", "feeds", tmp) == "robots" and hold_reason("sig.example", "feeds") == ""
+    assert hold_reason("sig.example", "feeds", tmp) == "robots" and hold_reason("sig.example", "feeds") == "unknown"
     assert "## Sites that limit AI use" in access_report(tmp) and "sig.example" in access_report(tmp)
     # only the hosts approved for the source: a redirect off them is refused
     HTTP.bind(tmp, "feeds", allowed=["r.example"])
@@ -7652,6 +7887,14 @@ def _selftest_limits(tmp: Path):
                                        "https://m.example/api/v1/statuses/2": (404, {}, {"error": "Record not found"}),
                                        "https://public.api.bsky.app/xrpc/app.bsky.feed.getPosts": (200, {}, {"posts": []})}),
                     min_interval=0)
+        # recheck contacts only Bluesky and the Mastodon servers approved in sources.csv
+        HTTP.bind(pdir, "recheck", allowed=["public.api.bsky.app"])
+        assert post_exists("mastodon", "1", "https://m.example/@a/1") is None, "m.example isn't approved"
+        HTTP.bind(None, "")
+        study = (pdir / STUDY_FILE).read_text() if (pdir / STUDY_FILE).exists() else None
+        _approve_for_test(pdir, ["mastodon:m.example"])
+        if study is not None:
+            (pdir / STUDY_FILE).write_text(study)
         cmd_recheck(argparse.Namespace(data=str(pdir), blog=None, all=False, max=500))
         rc = json.loads((pdir / "outputs" / "recheck.json").read_text())
         assert rc["checked"] == 3 and sorted(g["post_id"] for g in rc["gone"]) == ["2", "at://did:plc:x/app.bsky.feed.post/3"], rc
@@ -7662,6 +7905,7 @@ def _selftest_limits(tmp: Path):
         assert pd.read_csv(pdir / "validation" / "coder_A.csv")["item"].tolist() == ["i0001"]
         assert (pdir / "outputs" / PURGE_MARK).exists()
         _selftest_optouts(tmp / "optouts")
+        _selftest_review_fixes(tmp / "review")
     finally:
         HTTP = saved
 
@@ -7677,10 +7921,12 @@ def _selftest_optouts(tmp: Path):
     assert gh["terms_url"].startswith("https://www.ghanaweb.com/") and "Terms register (2026-12-03): headlines" in gh["notes"]
     assert "not in references/terms_register.csv" in _registry_row("site:3news.com")["notes"]
     mix = pd.DataFrame({"url": ["https://apnews.com/article/x", "https://www.citinewsroom.com/a", "https://bsky.app/profile/a/post/1", ""],
-                        "author_handle": ["", "", "a", "medium.com"]})
-    assert ai_barred_mask(mix).tolist() == [True, False, False, True]
+                        "author_handle": ["", "", "a", "medium.com"], "platform": ["news", "news", "bluesky", "blogs"]})
+    assert ai_barred_mask(mix).tolist() == [True, True, False, True], "citinewsroom.com: AI use not yet reviewed"
+    assert ai_barred_mask(mix, include=("unknown",)).tolist() == [True, False, False, True]
     masto = pd.DataFrame({"url": ["https://fosstodon.org/@a/1", "https://www.citinewsroom.com/a"], "platform": ["mastodon", "news"]})
-    assert ai_barred_mask(masto).tolist() == [True, False] and not ai_barred_mask(masto, include=("mastodon",)).any()
+    assert hold_reasons(masto).tolist() == ["mastodon", "unknown"]
+    assert not ai_barred_mask(masto, include=("mastodon", "unknown")).any()
     # page signals
     assert page_opt_out({"x-robots-tag": "noai"}, "") and not page_opt_out({"x-robots-tag": "googlebot: noindex"}, "")
     assert "noarchive" in page_opt_out({"x-robots-tag": "otherbot: noindex, titus-scraper: noarchive"}, "")
@@ -7699,7 +7945,8 @@ def _selftest_optouts(tmp: Path):
                    "https://lic.example/": (200, {}, long),
                    "https://opt.example/a": (200, {}, long.replace("<html>", '<html><meta name="robots" content="noai">')),
                    "https://opt.example/b": (200, {"X-Robots-Tag": "noarchive"}, long),
-                   "https://fine.example/": (200, {}, long)})
+                   "https://fine.example/": (200, {}, long),
+                   "https://doc.example/": (200, {"content-type": "application/pdf"}, b"%PDF-1.4 not a page")})
     HTTP = Http(transport=web, min_interval=0)
     HTTP.bind(tmp, "news")
     for url in ("https://tdm.example/news/a", "https://hdr.example/x"):
@@ -7710,15 +7957,21 @@ def _selftest_optouts(tmp: Path):
             assert e.kind == "tdm", (url, e.kind)
     assert HTTP.get_text("https://tdm.example/about") == long
     assert ROBOTS.license("https://lic.example/x") == ["https://lic.example/license.xml"]
-    urls = ["https://tdm.example/news/b", "https://lic.example/s", "https://opt.example/a", "https://opt.example/b", "https://fine.example/s"]
+    urls = ["https://tdm.example/news/b", "https://lic.example/s", "https://opt.example/a", "https://opt.example/b", "https://fine.example/s",
+            "https://doc.example/r.pdf"]
     rows = pd.DataFrame([dict(Post(platform="news", post_id=str(i), text=f"Headline {i}", created_at="2026-03-04T00:00:00+00:00",
                                     url=u, kind="headline", fulltext_status="metadata-only").row()) for i, u in enumerate(urls)])
     HTTP.bind(tmp, "fetch-text")
-    upd, rep = fetch_fulltext(rows, ["tdm.example", "lic.example", "opt.example", "fine.example"], tmp / "cache", min_interval=0)
+    HTTP.keep_raw = True                         # fetch-text --keep-raw saves a page only after it passes every check
+    upd, rep = fetch_fulltext(rows, ["tdm.example", "lic.example", "opt.example", "fine.example", "doc.example"], tmp / "cache",
+                              min_interval=0)
+    HTTP.keep_raw = False
     st_ = {r["url"]: r["fulltext_status"] for r in upd}
     assert st_ == {"https://tdm.example/news/b": "blocked:tdm-reservation", "https://lic.example/s": "blocked:rsl-licence",
                    "https://opt.example/a": "blocked:opt-out", "https://opt.example/b": "blocked:opt-out",
-                   "https://fine.example/s": "fetched"}, st_
+                   "https://fine.example/s": "fetched", "https://doc.example/r.pdf": "blocked:not-html"}, st_
+    kept = list((tmp / "raw_responses" / "fetch-text").glob("*.gz"))
+    assert len(kept) == 1 and b"Paragraph 1" in gzip.decompress(kept[0].read_bytes()), kept
     assert "license.xml" in rep["lic.example"]["why"] and "asks not to be stored" in rep["opt.example"]["why"]
     assert "TDMRep" in rep["tdm.example"]["why"] and len(list((tmp / "cache").glob("*.txt"))) == 1, "only the allowed page is cached"
     ROBOTS.clear()
@@ -7761,6 +8014,134 @@ def _selftest_optouts(tmp: Path):
     assert expire_guardian(tmp) == 1
     ids = [i for f in (tmp / "raw").glob("*.parquet") for i in pd.read_parquet(f)["post_id"]]
     assert "g1" not in ids and "n1" in ids, ids
+
+
+def _selftest_review_fixes(tmp: Path):
+    """The fixes from the 2.5.0 compliance review: size limits, raw pages, RSL licences on every route, rejected
+    subdomains, rate_limits, crawl-delay logging, purge --expired, the recheck age, YouTube units and the
+    conditions policy-audit lists."""
+    global HTTP, MAX_RESPONSE_BYTES
+    saved, saved_max, saved_usage = HTTP, MAX_RESPONSE_BYTES, os.environ.get(USAGE_ENV)
+    tmp.mkdir(parents=True, exist_ok=True)
+    try:
+        ROBOTS.clear()
+        TDM.clear()
+        # a response over the size limit is dropped, and a gzip bomb is refused
+        MAX_RESPONSE_BYTES = 1000
+        HTTP = Http(transport=FakeWeb({"https://big.example/": (200, {}, b"x" * 1001), "https://ok.example/": (200, {}, b"y" * 10)}),
+                    min_interval=0)
+        HTTP.bind(tmp, "unit")
+        try:
+            HTTP.get_text("https://big.example/a", tries=1)
+            raise AssertionError("a response over the size limit was kept")
+        except HTTPError as e:
+            assert e.status == 413, e.status
+        assert HTTP.get_text("https://ok.example/a") == "y" * 10
+        MAX_RESPONSE_BYTES = saved_max
+        assert gunzip_capped(gzip.compress(b"z" * 100)) == b"z" * 100
+        try:
+            gunzip_capped(gzip.compress(b"z" * 5000), limit=1000)
+            raise AssertionError("a gzip bomb was unpacked")
+        except ValueError:
+            pass
+        # RSL: a licence named in robots.txt stops feeds too, until approval_ref names it
+        web = FakeWeb({"https://rsl.example/robots.txt": (200, {}, "User-agent: *\nAllow: /\nLicense: https://rsl.example/l.xml\n"),
+                       "https://rsl.example/": (200, {}, "<rss></rss>")})
+        HTTP = Http(transport=web, min_interval=0)
+        HTTP.bind(tmp, "feeds")
+        try:
+            HTTP.get_text("https://rsl.example/feed")
+            raise AssertionError("a feed whose site names an RSL licence was read")
+        except Blocked as e:
+            assert e.kind == "rsl" and "approval_ref" in e.why, (e.kind, e.why)
+        reg = {"site:rsl.example": {"decision": "approve", "reviewer": "t", "date_checked": str(date.today()),
+                                    "terms_url": "https://rsl.example/terms", "approval_ref": "RSL licence 42"}}
+        assert licensed_domains(reg) == ["rsl.example"]
+        HTTP.licensed = licensed_domains(reg)
+        assert HTTP.get_text("https://rsl.example/feed") == "<rss></rss>"
+        # a parent row covers subdomains, and a rejected subdomain row keeps that subdomain out
+        reg = {"site:par.example": {"decision": "approve", "reviewer": "t", "date_checked": str(date.today()),
+                                    "terms_url": "https://par.example/terms"},
+               "site:shop.par.example": {"decision": "reject"}}
+        assert rejected_domains(reg, "site") == ["shop.par.example"] and rejected_domains(reg, "fulltext") == []
+        HTTP = Http(transport=FakeWeb({"https://news.par.example/": (200, {}, "ok"), "https://shop.par.example/": (200, {}, "no")}),
+                    min_interval=0)
+        HTTP.bind(tmp, "feeds", allowed=["par.example"])
+        HTTP.rejected = rejected_domains(reg, "site")
+        assert HTTP.get_text("https://news.par.example/feed") == "ok"
+        try:
+            HTTP.get_text("https://shop.par.example/feed")
+            raise AssertionError("a rejected subdomain was read")
+        except Blocked as e:
+            assert e.kind == "unapproved"
+        # rate_limits notes set the pace
+        assert rate_interval("1 request every 10 seconds") == 10 and rate_interval("6 per minute") == 10
+        assert rate_interval("100 requests per hour") == 36 and rate_interval("be polite") is None
+        reg["site:par.example"]["rate_limits"] = "1 request every 7 seconds"
+        assert registry_intervals(reg) == {"par.example": 7.0}
+        # a Crawl-delay is logged once per host and listed in access_report.md
+        ROBOTS.clear()
+        cd = tmp / "delay"
+        HTTP = Http(transport=FakeWeb({"https://slowpoke.example/robots.txt": (200, {}, "User-agent: *\nCrawl-delay: 90\nAllow: /\n"),
+                                       "https://slowpoke.example/": (200, {}, "ok")}), min_interval=0)
+        HTTP.bind(cd, "feeds")
+        HTTP._wait = lambda host: None           # don't sleep 90 seconds in the self-test
+        HTTP.get_text("https://slowpoke.example/a")
+        HTTP.get_text("https://slowpoke.example/b")
+        log_ = [json.loads(l) for l in (cd / "requests.jsonl").read_text().splitlines()]
+        assert sum(e["status"] == "crawl-delay" for e in log_) == 1, log_
+        assert run_crawl_delays(cd) == {"slowpoke.example": 90.0}
+        assert "| slowpoke.example | 90 (long) |" in access_report(cd)
+        HTTP.bind(None, "")
+        # purge --expired, for a daily scheduled job
+        ex = tmp / "expired"
+        _approve_for_test(ex, ["guardian"])
+        day_old = (datetime.now(timezone.utc) - timedelta(hours=25)).isoformat()
+        save_posts([Post("news", "g9", "a Guardian article", "2026-01-03T00:00:00+00:00", collected_at=day_old,
+                         url="https://www.theguardian.com/b", source_endpoint=GUARDIAN_ENDPOINT)], ex, "gu")
+        main(["purge", "--data", str(ex), "--expired"])
+        ids = [i for f in (ex / "raw").glob("*.parquet") for i in pd.read_parquet(f)["post_id"]]
+        assert "g9" not in ids, ids
+        # export refuses an old recheck
+        rj = tmp / "recheck.json"
+        rj.write_text(json.dumps({"time": (datetime.now(timezone.utc) - timedelta(days=RECHECK_MAX_DAYS + 1)).isoformat()}))
+        assert recheck_age_days(rj) > RECHECK_MAX_DAYS
+        rj.write_text(json.dumps({"time": datetime.now(timezone.utc).isoformat()}))
+        assert recheck_age_days(rj) < 1
+        rj.write_text("{}")
+        assert recheck_age_days(rj) is None
+        # YouTube counts quota units on a Pacific day
+        assert youtube_units("https://www.googleapis.com/youtube/v3/search?q=x") == 100
+        assert youtube_units("https://www.googleapis.com/youtube/v3/videos?id=x") == 1
+        assert usage_day("guardian") == f"{datetime.now(timezone.utc):%Y-%m-%d}"
+        os.environ[USAGE_ENV] = str(tmp / "usage.json")
+        USAGE.take("youtube", DAILY_LIMITS["youtube"], 100)
+        assert USAGE.used("youtube") == 100
+        Path(os.environ[USAGE_ENV]).write_text(json.dumps({usage_day("youtube"): {"youtube": DAILY_LIMITS["youtube"] - 50}}))
+        try:
+            USAGE.take("youtube", DAILY_LIMITS["youtube"], 100)
+            raise AssertionError("a search was allowed past the YouTube quota")
+        except DailyLimit as e:
+            assert "Pacific" in str(e) and "units" in str(e)
+        USAGE.take("youtube", DAILY_LIMITS["youtube"], 1)
+        # policy-audit lists the conditions the script can't check
+        pa = tmp / "audit"
+        _approve_for_test(pa, ["gdelt"])
+        rows = pd.read_csv(pa / "sources.csv", dtype=str).fillna("")
+        rows.loc[0, "allowed_fields"], rows.loc[0, "publication_rule"] = "headline, url, date", "cite GDELT"
+        rows.to_csv(pa / "sources.csv", index=False)
+        main(["policy-audit", "--data", str(pa)])
+        au = (pa / "policy_audit.md").read_text()
+        assert "## Conditions to follow by hand" in au and "gdelt, publication rule: cite GDELT" in au, au
+    finally:
+        MAX_RESPONSE_BYTES = saved_max
+        HTTP = saved
+        if saved_usage is None:
+            os.environ.pop(USAGE_ENV, None)
+        else:
+            os.environ[USAGE_ENV] = saved_usage
+        ROBOTS.clear()
+        TDM.clear()
 
 
 def _selftest_units(tmp: Path):
@@ -8172,7 +8553,7 @@ def _selftest_section_f(tmp: Path) -> None:
     global HTTP
     today = datetime.now(timezone.utc).date()
     # approvals: date format, future dates, expiry
-    base = {"decision": "approve", "reviewer": "t"}
+    base = {"decision": "approve", "reviewer": "t", "terms_url": "https://x.example/terms"}
     reg = {"gdelt": {**base, "date_checked": "12/03/2026"}, "bluesky": {**base, "date_checked": str(today + timedelta(days=3))},
            "site:old.example": {**base, "date_checked": str(today - timedelta(days=400))},
            "site:renewed.example": {**base, "date_checked": str(today - timedelta(days=400)), "expires": str(today + timedelta(days=10))},
@@ -8180,6 +8561,11 @@ def _selftest_section_f(tmp: Path) -> None:
     assert "YYYY-MM-DD" in approval(reg, "gdelt")[1] and "future" in approval(reg, "bluesky")[1]
     assert "expired" in approval(reg, "site:old.example")[1] and approval(reg, "site:renewed.example")[0]
     assert "expires must" in approval(reg, "site:bad.example")[1]
+    # an outlet the terms register hasn't reviewed needs the terms page that was read
+    reg["site:new.example"] = {**base, "date_checked": str(today), "terms_url": ""}
+    assert not approval(reg, "site:new.example")[0] and "terms_url" in approval(reg, "site:new.example")[1]
+    reg["site:new.example"]["terms_url"] = "https://new.example/terms"
+    assert approval(reg, "site:new.example")[0]
     assert retention_days("delete after 30 days") == 30 and retention_days("24 hours") == 1 and retention_days("6 months") == 180
     assert retention_days("with the study") is None
 
@@ -8475,7 +8861,7 @@ def _selftest_run(tmp: Path):
                            "headline": {"main": "Protests grow"}, "abstract": "Marchers returned.", "lead_paragraph": "Marchers returned.",
                            "byline": {"original": "By A Reporter"}}, "topic", "black lives matter")
     assert nyt.text == "Protests grow\nMarchers returned." and nyt.created_at.startswith("2026-03-04T05:00")
-    cmd_digest(argparse.Namespace(data=str(tmp), per_platform=20, top=5, news=30, chars=200, seed=1))
+    cmd_digest(argparse.Namespace(data=str(tmp), per_platform=20, top=5, news=30, chars=200, seed=1, include_unknown_ai=True))
     ai_dir = tmp / "aiuse" / "outputs"
     ai_dir.mkdir(parents=True)
     pa = pd.read_parquet(out / "posts_analyzed.parquet")
@@ -8485,6 +8871,7 @@ def _selftest_run(tmp: Path):
     cmd_digest(argparse.Namespace(data=str(tmp / "aiuse"), per_platform=20, top=5, news=500, chars=200, seed=1))
     ai_packet = (ai_dir / "reading_packet.md").read_text()
     assert "forbid AI use (apnews.com)" in ai_packet and "held-out" not in ai_packet
+    assert "--include-unknown-ai" in ai_packet, "outlets whose AI use nobody has checked are held by default"
     try:
         main(["export", "--data", str(tmp)])
         raise AssertionError("export ran before recheck")
@@ -8621,6 +9008,8 @@ def main(argv=None):
     d.add_argument("--news", type=int, default=150, help="most news items to include")
     d.add_argument("--chars", type=int, default=500, help="characters kept per item")
     d.add_argument("--seed", type=int, default=1)
+    d.add_argument("--include-unknown-ai", action="store_true",
+                   help="also read news and blog items from sites whose terms nobody has checked for AI use (left out by default)")
     d.add_argument("--include-claude-blocked", action="store_true",
                    help="also read items from outlets whose robots.txt blocks Claude by name (left out by default)")
     d.add_argument("--include-mastodon", action="store_true",
@@ -8641,6 +9030,9 @@ def main(argv=None):
     pg.add_argument("--platform", help="e.g. youtube")
     pg.add_argument("--older-than-days", type=int, default=30)
     pg.add_argument("--author", help="delete every item by this handle or id")
+    pg.add_argument("--expired", action="store_true",
+                    help="delete everything past its storage limit (Guardian 24 hours, YouTube 30 days, expires_at, "
+                         "study retention). Safe to run from cron for each run folder")
     pg.set_defaults(fn=cmd_purge)
 
     rc = sub.add_parser("recheck", help="before publishing: check that linked posts still exist, and purge the ones that are gone")

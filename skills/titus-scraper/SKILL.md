@@ -193,6 +193,7 @@ Run `python titus_scraper.py digest --data runs/blm`. It writes `outputs/reading
 - items from outlets whose terms forbid AI use (`ai_use=forbidden` in the terms register, such as AP, the BBC and the Washington Post)
 - items from sites whose robots.txt says no to AI use: a `Content-Signal` with `ai-train=no` or `ai-input=no`, a `Content-Usage` line, a `__usage_ai-training` group or an RSL licence
 - items from sites whose robots.txt blocks Claude by name (ClaudeBot, Claude-User, Claude-SearchBot, Claude-Web or anthropic-ai), such as CNN and NPR. `digest --include-claude-blocked` reads them, only when the user asks
+- news and blog items from outlets whose AI use nobody has checked yet (`ai_use=unknown` in the terms register, or no row). Ask the user to read the outlet's terms and set `ai_use`. `digest --include-unknown-ai` reads them, only when the user asks
 - Mastodon posts, since several servers say in robots.txt that posts are not for AI. `digest --include-mastodon` reads them, only when the user asks
 
 They still count in the numbers. Don't quote, summarise or open them, and the report says they were kept out. When the packet names outlets that ask for reference-only use (`use=reference`), quote them only briefly and always with the link.
@@ -250,7 +251,7 @@ Before the report, check that the posts the blog post links to still exist:
 python titus_scraper.py recheck --data runs/blm        # reads outputs/blog.md, or pass --blog PATH
 ```
 
-It asks Mastodon and Bluesky whether each linked post can still be read, deletes the ones that are gone (or whose author has opted out since) with everything built from them, and lists their links. Remove those links and any paraphrase of them from the blog post, then rerun `audit`, `analyze` and `digest`. `--all` checks every social post in the data (up to `--max`, 500 by default). Other platforms need a key to check, so `recheck` lists their links for you to open by hand.
+It asks Mastodon and Bluesky whether each linked post can still be read, deletes the ones that are gone (or whose author has opted out since) with everything built from them, and lists their links. Remove those links and any paraphrase of them from the blog post, then rerun `audit`, `analyze` and `digest`. `--all` checks every social post in the data (up to `--max`, 500 by default). Other platforms need a key to check, so `recheck` lists their links (Reddit, YouTube, Threads, Instagram, and Mastodon servers not approved in `sources.csv`). Open each one by hand before publishing and drop any that are gone. A recheck counts for 7 days: `export` asks for a new one after that.
 
 ```bash
 python titus_scraper.py report --data runs/blm --blog runs/blm/outputs/blog.md \
@@ -269,7 +270,7 @@ Then write the public folder, the only part of the run folder meant to be shared
 python titus_scraper.py export --data runs/blm
 ```
 
-It needs `recheck` first. It writes `runs/blm/public/`: the report files, aggregate tables (posts per week and source, tone and stance by source, the most used words and hashtags) and a README that says what is in it and what stays private. Counts below 10 (`--min-count`) show as `<10`, and a word or hashtag is listed only when at least 10 items by at least 10 accounts or outlets use it. No table holds a handle, a name, a post id, a link or post text. `--with-full` adds Part 2.
+It needs a `recheck` from the last 7 days. It writes `runs/blm/public/`: the report files, aggregate tables (posts per week and source, tone and stance by source, the most used words and hashtags) and a README that says what is in it and what stays private. Counts below 10 (`--min-count`) show as `<10`, and a word or hashtag is listed only when at least 10 items by at least 10 accounts or outlets use it. No table holds a handle, a name, a post id, a link or post text. `--with-full` adds Part 2.
 
 For a PDF, render a few pages to images (`pdftoppm -r 60 -png report.pdf page`) and look at them. For another format, open the file, or read its text, and check the same things. Check for empty figures, cut-off tables, all seven key figures with their captions and explanations, no more than 10 sources unless asked, and numbers in the blog that disagree with the output files. Then give the user the path to each file and two or three lines on the main finding and the biggest limit.
 

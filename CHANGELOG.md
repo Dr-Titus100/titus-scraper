@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+Fixes for the items the review audit before 2.5.0 found still open.
+
+- Size limits: a response over 50 MB is dropped and logged, and a compressed sitemap that unpacks to more than 200 MB is skipped. Compressed sitemaps are now unpacked from the bytes as received, which also fixes `.xml.gz` sitemaps that were read as broken text.
+- `fetch-text` reads HTML pages only (other types are marked `blocked:not-html`), and `--keep-raw` saves a page only after it passes every check.
+- RSL: a site whose robots.txt names a licence is refused on every route (feeds, sitemaps, article pages and videos) until its approved row names the licence in `approval_ref`.
+- The reading packet and `summary.json` hold back news and blog items from outlets whose AI use nobody has checked (`ai_use=unknown`, or no row in the terms register). `digest --include-unknown-ai` reads them when the user asks.
+- Approvals: a `site:`, `fulltext:` or video row for an outlet the terms register hasn't reviewed needs the https address of the terms page in `terms_url`. A `rate_limits` note that names a pace is enforced. A rejected row for a subdomain keeps it out under an approved parent. `policy-audit` lists `allowed_fields` and `publication_rule` as conditions to follow by hand.
+- `recheck` contacts only Bluesky's public API and the Mastodon servers approved in `sources.csv`, and lists the links it couldn't check for opening by hand. `export` asks for a new recheck when the last one is more than 7 days old.
+- `purge --expired` deletes everything past its storage limit, for a daily scheduled job, so a folder nobody opens is purged too.
+- YouTube: the daily quota is counted in units (100 for a search, 1 for the other calls, 10,000 a day) on a Pacific-time day, as YouTube counts it.
+- Crawl delays: each one robots.txt asks for is logged in `requests.jsonl` and listed in `access_report.md`. A delay over 60 seconds prints a warning.
+- `references/sources.md` explains GDELT as the route for blocked and headlines-only outlets, and the new rules above.
+- The self-test covers each of these.
+
 - The local sentiment, emotion, stance, topic and entity models also skip items from sites whose robots.txt says no to AI use (`Content-Signal`, `Content-Usage`, `__usage_ai-training` or an RSL licence). Before, only outlets whose terms forbid AI use were skipped. The items still count everywhere else, and `summary.json` gives the number skipped for each reason.
 
 Compliance fixes from two outside reviews, part 4: the bigger changes planned for a later release.
