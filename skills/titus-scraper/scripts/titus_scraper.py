@@ -7561,11 +7561,12 @@ def _selftest_policy(tmp: Path):
     for u in ("https://www.ft.com/content/x", "https://www.smh.com.au/x", "https://www.nzherald.co.nz/x", "https://www.chinadaily.com.cn/a/x"):
         assert policy_refusal(u, "fetch-text"), u
     ai = pd.DataFrame({"url": ["https://www.ft.com/content/x", "https://www.nytimes.com/2026/x.html", "https://www.smh.com.au/x",
-                               "https://www.usatoday.com/x"]})
+                               "https://www.khaleejtimes.com/x"]})
     assert ai_barred_mask(ai, include=("claude", "unknown")).tolist() == [True, True, True, False], "AI-banning outlets and NYT stay out"
-    assert hold_reasons(ai).tolist() == ["terms", "terms", "terms", "claude"], "USA Today's robots.txt blocks Claude by name"
+    assert hold_reasons(ai).tolist() == ["terms", "terms", "terms", "claude"], "Khaleej Times' robots.txt blocks Claude by name"
+    # --include-claude-blocked lets in an outlet whose terms allow AI use but whose robots.txt names Claude
+    assert hold_reasons(ai, include=("claude",)).tolist() == ["terms", "terms", "terms", ""]
     # an outlet whose terms nobody has checked for AI use stays out until digest --include-unknown-ai
-    assert hold_reasons(ai, include=("claude",)).tolist() == ["terms", "terms", "terms", "unknown"]
     assert hold_reason("unlisted-outlet.example") == "unknown" and hold_reason("unlisted-outlet.example", include=("unknown",)) == ""
     assert hold_reason("unlisted-outlet.example", "bluesky") == "", "social posts come through official APIs"
     # robots.txt AI signals: Content-Signal, Content-Usage, __usage_ai-training, RSL and Claude-named groups
@@ -7867,15 +7868,15 @@ def _selftest_optouts(tmp: Path):
     tmp.mkdir(parents=True, exist_ok=True)
     # the terms register
     assert terms_entry("apnews.com")["ai_use"] == "forbidden" and terms_entry("feeds.bbci.co.uk")["verdict"] == "blocked"
-    assert terms_entry("3news.com")["verdict"] == "unreviewed" and terms_entry("example.org") is None
+    assert terms_entry("heraldonline.co.zw")["verdict"] == "unreviewed" and terms_entry("example.org") is None
     gh = _registry_row("site:ghanaweb.com")
     assert gh["terms_url"].startswith("https://www.ghanaweb.com/") and "Terms register (2026-12-11): headlines" in gh["notes"]
-    assert "not in references/terms_register.csv" in _registry_row("site:3news.com")["notes"]
-    mix = pd.DataFrame({"url": ["https://apnews.com/article/x", "https://punchng.com/a", "https://bsky.app/profile/a/post/1", ""],
+    assert "not in references/terms_register.csv" in _registry_row("site:heraldonline.co.zw")["notes"]
+    mix = pd.DataFrame({"url": ["https://apnews.com/article/x", "https://www.heraldonline.co.zw/a", "https://bsky.app/profile/a/post/1", ""],
                         "author_handle": ["", "", "a", "medium.com"], "platform": ["news", "news", "bluesky", "blogs"]})
-    assert ai_barred_mask(mix).tolist() == [True, True, False, True], "punchng.com: AI use not yet reviewed"
+    assert ai_barred_mask(mix).tolist() == [True, True, False, True], "heraldonline.co.zw: AI use not yet reviewed"
     assert ai_barred_mask(mix, include=("unknown",)).tolist() == [True, False, False, True]
-    masto = pd.DataFrame({"url": ["https://fosstodon.org/@a/1", "https://punchng.com/a"], "platform": ["mastodon", "news"]})
+    masto = pd.DataFrame({"url": ["https://fosstodon.org/@a/1", "https://www.heraldonline.co.zw/a"], "platform": ["mastodon", "news"]})
     # terms read and silent on AI: readable. Terms that need permission: held back like an AI ban
     assert hold_reason("citinewsroom.com") == "" and hold_reason("channelnewsasia.com") == "terms"
     assert hold_reasons(masto).tolist() == ["mastodon", "unknown"]
@@ -8850,12 +8851,12 @@ def _selftest_run(tmp: Path):
         assert "## Held back: news whose AI use nobody has checked" in ai_packet and "ask whether" in ai_packet
         assert ho["news_readable"] < ho["news_total"] and ho["outlets"] >= 1
         assert "nobody has checked what their terms say about AI use" in unknown_ai_text(ho)
-    uh = unknown_ai_hold(pd.DataFrame({"url": ["https://punchng.com/a", "https://punchng.com/b", "https://www.citinewsroom.com/c",
+    uh = unknown_ai_hold(pd.DataFrame({"url": ["https://www.heraldonline.co.zw/a", "https://www.heraldonline.co.zw/b", "https://www.citinewsroom.com/c",
                                                "https://bsky.app/profile/a/post/1"],
                                        "platform": ["news", "news", "news", "bluesky"], "kind": ["article", "article", "article", "post"],
                                        "author_handle": ["", "", "", "a"]}),
                          pd.Series(["unknown", "unknown", "", ""]))
-    assert uh == {"items": 2, "outlets": 1, "top": ["punchng.com"], "news_total": 3, "news_readable": 1}, uh
+    assert uh == {"items": 2, "outlets": 1, "top": ["heraldonline.co.zw"], "news_total": 3, "news_readable": 1}, uh
     # a news-only study whose every outlet is held still gets a packet that says why
     nd = tmp / "allheld" / "outputs"
     nd.mkdir(parents=True)

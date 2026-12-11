@@ -9,7 +9,12 @@ AI use in the terms register.
 - 45 outlets moved from `unreviewed` to `headlines` and `ai_use=forbidden`, because their terms forbid AI use, data mining or automated collection. They include CNN, NPR, Fox News, NBC News, CBS News, ABC News, Politico, The Hill, The Atlantic, The Economist, The Telegraph, Sky News, RTE, France 24, RFI, CBC, The Globe and Mail, the Times of India, the South China Morning Post, RNZ and Stuff. The script now reads only their headlines and keeps them out of the reading packet.
 - GhanaWeb stays `headlines` and now reads `ai_use=forbidden`, like the other headlines-only outlets.
 - The three Meta API hosts (graph.threads.com, graph.threads.net and graph.facebook.com) keep `ai_use=unknown`. They are now blocked too (see below).
-- 52 outlets are still `unreviewed`, because their terms page could not be found or read.
+- 52 outlets were left `unreviewed` at first, because their terms page could not be found or read.
+- A second pass the same day visited each of those outlets, plus Punch, and read its terms and its robots.txt:
+  - 16 now read `headlines` and `ai_use=forbidden`, because their terms forbid scraping, data mining or reuse without permission: News24, NewsDay, Morocco World News, AllAfrica, Axios, the Tico Times, Kathimerini, the Express Tribune, the Inquirer, Japan Today, the Jakarta Post, the Global Times, the Korea Times, the Korea Herald, NDTV and USA Today.
+  - L'Orient Today is now `blocked`, because its robots.txt disallows every crawler it does not name.
+  - 30 now read `allowed` and `ai_use=allowed`. Three have terms that say nothing about scraping or AI (VnExpress, Hong Kong Free Press and the Japan Times). The other 27 link no terms of use page, so there is nothing to object. Their robots.txt AI signals still apply, so outlets such as 3News, Yle, Khaleej Times and the Moscow Times stay out of the reading packet by default.
+  - 6 stay `unreviewed`, because their sites answer automated readers with a bot challenge: The Herald (Zimbabwe), Addis Standard, Ahram Online, Sudan Tribune, Nation News and the Jordan Times.
 - `references/sources.md` explains the rule used.
 - The self-test now uses outlets that are still unreviewed for its "unknown AI use" checks.
 
