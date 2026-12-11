@@ -8,12 +8,12 @@ It reads public material only, through the routes each source offers for machine
 
 | Kind | Sources |
 |---|---|
-| Social | Bluesky, Mastodon (several servers), Threads, Instagram. YouTube and Reddit with the approval each one needs |
+| Social | Bluesky, Mastodon (several servers). YouTube and Reddit with the approval each one needs. Threads and Instagram are blocked, API included |
 | News APIs | GDELT, The New York Times (Article Search and Archive API, metadata only). The Guardian API only under a licence from the Guardian |
 | World news | the outlets of the countries you name, from a list of about 170 English-language outlets (GhanaWeb, TV3 News, Punch, The Hindu, ABC Australia and more), plus any site with `--site`, through their public sitemaps and feeds, with no key |
 | Blogs | WordPress.com tag feeds built from the query, and any RSS or Atom feed: personal sites, Substack. Medium is blocked |
 
-Every source needs an approved row in `sources.csv`. `init` writes the file, and `init --approve gdelt,mastodon,bluesky --reviewer NAME` fills in ready-made approvals for those three. Approve the rest by hand after reading each one's terms. `collect --dry-run` lists what would run and which hosts it would contact, without sending anything. A fixed blocked list in the script keeps out Google News, Reuters, AP, the BBC, Al Jazeera, the NYT website and feeds, The Guardian's website, and the Threads and Instagram websites (their APIs stay open), and keeps Medium, GhanaWeb and MyJoyOnline to headlines.
+Every source needs an approved row in `sources.csv`. `init` writes the file, and `init --approve gdelt,mastodon,bluesky --reviewer NAME` fills in ready-made approvals for those three. Approve the rest by hand after reading each one's terms. `collect --dry-run` lists what would run and which hosts it would contact, without sending anything. A fixed blocked list in the script keeps out Google News, Reuters, AP, the BBC, Al Jazeera, the NYT website and feeds, The Guardian's website, and Threads and Instagram by any route (their APIs included), and keeps Medium, GhanaWeb and MyJoyOnline to headlines.
 
 Article text from news sites comes through `fetch-text`, only for the sites you approve as `fulltext:<domain>` after reading their terms. The tool checks each page and each redirect against robots.txt (and treats a site whose robots.txt can't be read as closed), checks for paywalls, spaces requests to a site at least 10 seconds apart, and a block stops all requests to that site.
 
@@ -191,7 +191,7 @@ With Claude, ask in plain words, such as "I need 100 posts" or "get about 2,000 
 
 ## Keys
 
-Set these as environment variables for the sources you use: `BSKY_HANDLE` and `BSKY_APP_PASSWORD`, `YOUTUBE_API_KEY`, `GUARDIAN_API_KEY`, `NYT_API_KEY`, `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET` and `REDDIT_USER_AGENT` (in Reddit's form `<platform>:<app id>:<version> (by /u/<username>)`), `THREADS_ACCESS_TOKEN`, `IG_USER_ID` and `IG_ACCESS_TOKEN`. Mastodon, GDELT, feeds and sitemaps need none. Every source, with a key or without, also needs its approval in `sources.csv`. `python skills/titus-scraper/scripts/titus_scraper.py check` shows which sources are ready.
+Set these as environment variables for the sources you use: `BSKY_HANDLE` and `BSKY_APP_PASSWORD`, `YOUTUBE_API_KEY`, `GUARDIAN_API_KEY`, `NYT_API_KEY`, `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET` and `REDDIT_USER_AGENT` (in Reddit's form `<platform>:<app id>:<version> (by /u/<username>)`). Mastodon, GDELT, feeds and sitemaps need none. Every source, with a key or without, also needs its approval in `sources.csv`. `python skills/titus-scraper/scripts/titus_scraper.py check` shows which sources are ready.
 
 ## Using it responsibly
 

@@ -67,10 +67,11 @@ The register's blocked, headlines and API rows make up `SITE_RULES`, checked bef
 | washingtonpost.com, propublica.org, irishtimes.com, indianexpress.com, ansa.it, nyasatimes.com, newtimes.co.rw, fijitimes.com.fj | blocked: their terms forbid scraping or other automated collection, or building a database by systematic downloading |
 | mstdn.social | blocked: the Mastodon server's terms forbid scrapers, data mining and other automated access |
 | graphic.com.gh, guardian.ng, thelocal.se, english.elpais.com, thenationalnews.com, gulfnews.com, timesofisrael.com, dawn.com | headlines only, and `ai_use=forbidden`: their terms allow personal use only, or forbid copying, cataloguing or AI use without permission |
-| threads.com, threads.net, instagram.com | blocked: their robots.txt disallows every bot without its own rules, and Meta's Automated Data Collection Terms bar automated collection without Meta's written permission. The Threads API (graph.threads.com) and the Instagram API (graph.facebook.com) stay open as the `threads` and `instagram` sources |
+| threads.com, threads.net, instagram.com | blocked: their robots.txt disallows every bot without its own rules, and Meta's Automated Data Collection Terms bar automated collection without Meta's written permission |
+| graph.threads.com, graph.threads.net, graph.facebook.com | blocked: the repository owner decided on 11 December 2026 not to collect Threads or Instagram by any route, the official APIs included. The `threads` and `instagram` sources are closed, and posts from them in older run folders stay out of the reading packet and the models |
 | nypost.com, dw.com, thestar.com.my | blocked: their robots.txt says collecting or scraping their content by automated means is prohibited without written permission |
 | thetimes.co.uk | blocked: its robots.txt disallows every bot without its own rules |
-| x.com, twitter.com, linkedin.com, facebook.com, tiktok.com | blocked: their robots.txt or terms bar automated collection. The collectors for these platforms are closed too, and this stops a `--site`, `--feed` or `--sitemap` from reaching them. graph.facebook.com stays open for the `instagram` source |
+| x.com, twitter.com, linkedin.com, facebook.com, tiktok.com | blocked: their robots.txt or terms bar automated collection. The collectors for these platforms are closed too, and this stops a `--site`, `--feed` or `--sitemap` from reaching them |
 | ft.com, smh.com.au, theage.com.au, nzherald.co.nz | headlines only: their robots.txt bans any use of their content for machine learning or AI. The terms register marks them `ai_use=forbidden`, so their items stay out of the reading packet |
 | nation.africa, monitor.co.ug | headlines only: Nation Media Group's terms, which cover both sites, allow personal, non-commercial use only, and forbid building a database of all or part of its material without written approval |
 | chinadaily.com.cn | headlines only: its site says its content may not be republished or used in any form without written authorization. Also `ai_use=forbidden` |
@@ -106,8 +107,6 @@ One rule is stricter than the standard. RFC 9309 merges all the groups for every
 | Mastodon (`mastodon`) | public hashtag timelines from several servers, public account statuses (public visibility only) | 40 posts a call. Each server sees only what reaches it. Some servers require login for hashtag timelines and are skipped | none | `user@server` |
 | YouTube (`youtube`, restricted) | video search, comment threads, a channel's uploads | 100 `search.list` calls a day plus 10,000 units for other calls. Items are deleted 30 days after collection. The models skip its items unless `youtube-metrics` is approved | API key: `YOUTUBE_API_KEY`, and `approval_ref` | `@handle` |
 | Reddit (`reddit`, restricted) | subreddit search, submissions and comments | about 100 queries a minute. Reddit starts removing Data API access on 12 January 2027 and ends it in March 2027, and `collect` warns from 60 days before | research use needs Reddit for Researchers approval, named in `approval_ref` | username |
-| Threads (`threads`) | keyword search back to July 2023 | 2,200 queries a day | searching other people's posts needs Meta's approval of `threads_keyword_search` | `me`, or `handle:keyword` |
-| Instagram (`instagram`) | hashtag media from the last 24 hours, Business and Creator accounts | 30 hashtags per 7 days | Business or Creator account and Public Content Access review | username |
 
 Mastodon servers have their own rules. Some forbid research collection. Each server needs its own `mastodon:<server>` row approved in `sources.csv`. The terms register holds the default servers: mastodon.social and mastodon.online share terms that don't restrict reading public posts through the API, fosstodon.org and journa.host publish no terms, and mstdn.social is blocked because its terms forbid scrapers. Read each server's terms and drop servers that refuse with `--mastodon-server`. Only posts with public visibility are kept, and raw responses are never saved for Mastodon. The script skips the posts of authors who opt out (an account marked `noindex` or not `indexable`, or #nobot, #noindex, #nosearch or #noarchive in the bio, profile fields or post) and counts them in the manifest.
 
@@ -182,8 +181,6 @@ WordPress.com tag feeds (`wordpress.com/tag/<tag>/feed/`), built from each hasht
 | The Guardian | `GUARDIAN_API_KEY` | open-platform.theguardian.com/access |
 | The New York Times | `NYT_API_KEY` | developer.nytimes.com: create an app with Article Search and Archive |
 | Reddit | `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET`, `REDDIT_USER_AGENT` (required, in Reddit's form `<platform>:<app id>:<version> (by /u/<username>)`) | reddit.com/prefs/apps, plus Reddit for Researchers approval (restricted) |
-| Threads | `THREADS_ACCESS_TOKEN` | a Meta app with `threads_keyword_search` approval |
-| Instagram | `IG_USER_ID`, `IG_ACCESS_TOKEN` | a Business or Creator account and Public Content Access approval |
 
 Set them with `export NAME=value` in the terminal (Mac or Linux), or add that line to `~/.zshrc`. On Windows use `setx NAME value`. In a cloud environment, add them in the environment's settings. Then run `check`.
 
