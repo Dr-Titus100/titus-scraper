@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "titus-scraper",
-  "version": "2.5.1",
+  "version": "2.5.2",
   "description": "Studies a hashtag, topic or public account across public social posts, world news sites and blogs, through official APIs, feeds and sitemaps. Audits the data, runs sentiment, topic, keyness and network analysis with intervals and robustness checks, and writes a news-style blog post with its key figures in one PDF.",
   "author": {
     "name": "Titus Nyarko Nde",

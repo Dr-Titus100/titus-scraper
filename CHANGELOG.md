@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 2.5.2 (12 December 2026)
+
+This release enforces the conditions written in `sources.csv`, adds dated terms rows for the social APIs, keeps outlets whose AI use is unknown out of the models, and makes each approval cover its exact host only. Any subdomain you read now needs its own approved row, for example `site:feeds.npr.org` for NPR's feed.
 
 - The three Meta API rows of the terms register (graph.threads.com, graph.threads.net and graph.facebook.com) had an unquoted comma in their clause, so each row had 11 columns. Their clause is quoted now, and the register check refuses any row that doesn't have exactly 10 columns.
 - The terms register has dated rows for the social APIs, read on 12 December 2026: `reddit.com` (Reddit Data API, `ai_use=forbidden`), `content.guardianapis.com` (Guardian Content API, `ai_use=forbidden`), `bsky.social` and `bsky.app` (Bluesky, `ai_use=allowed`) and `googleapis.com` (YouTube Data API, `ai_use=allowed`). `theguardian.com` now reads `ai_use=forbidden`. Reddit and Guardian items stay in the counts and out of the reading packet and the models.
