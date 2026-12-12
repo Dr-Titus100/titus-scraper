@@ -590,7 +590,6 @@ class Http:
         self.n = 0
         self.keep_raw = False
         self.allowed: list | None = None        # hosts approved for the current source. None: no host limit
-        self.rejected: list = []                # subdomains sources.csv rejects under an approved parent row
         self.licensed: list = []                # sites whose sources.csv row names the RSL licence taken (approval_ref)
         self.domain_interval: dict = {}         # domain -> seconds, from rate_limits in sources.csv (registry_intervals)
         self.delays: dict = {}                  # host -> crawl delay robots.txt asked for, for access_report.md
@@ -604,11 +603,12 @@ class Http:
 
     def bind(self, run_dir, source: str, allowed=None):
         """Points the log at a run folder and a source. allowed lists the hosts approved for the source in
-        sources.csv (a domain covers its subdomains). Every other host is refused."""
+        sources.csv. Each one covers that exact host only (www. aside), never its subdomains. Every other host
+        is refused."""
         self.run_dir, self.source = (Path(run_dir) if run_dir else None), source
         self.allowed = [h.lower().removeprefix("www.") for h in allowed] if allowed is not None else None
         if run_dir is None:
-            self.licensed, self.domain_interval, self.rejected = [], {}, []
+            self.licensed, self.domain_interval = [], {}
 
     def _note_signals(self, url: str):
         """Records once per run what the site's robots.txt says about AI use, in robots_signals.json."""
@@ -708,12 +708,10 @@ class Http:
                 why, kind = f"{host} is a private or local address ({self._private[host]}). The skill reads public sites only", "private"
             elif self.sent[host] >= self.site_budget:
                 why, kind = f"the budget of {self.site_budget} requests to {host} in one run is spent", "budget"
-            elif self.allowed is not None and not _domain_in(domain_of(url), self.allowed):
+            elif self.allowed is not None and domain_of(url) not in self.allowed:
                 why, kind = (f"{domain_of(url)} is not among the hosts approved for {self.source or 'this source'} in "
-                             "sources.csv"), "unapproved"
-            elif self.allowed is not None and len(_domain_in(domain_of(url), self.rejected) or "") > len(
-                    _domain_in(domain_of(url), self.allowed) or ""):
-                why, kind = f"sources.csv rejects {domain_of(url)}, though it approves a parent domain", "unapproved"
+                             "sources.csv. An approved row covers its exact host only, so a subdomain needs its own "
+                             "row"), "unapproved"
         if why:
             self._log({"time": datetime.now(timezone.utc).isoformat(), "source": self.source, "method": "-",
                        "url": redact(url), "status": "refused", "why": why})
@@ -1427,7 +1425,8 @@ class Feeds(Collector):
     and news section feeds. Medium's feeds are blocked (SITE_RULES).
       --feed URL or label=URL   any feed
       --outlet NAME             an outlet's own feed (OUTLET_FEEDS)
-    Each feed's site needs a site:<domain> row approved in sources.csv, and robots.txt is checked for
+    Each feed's host needs its own site:<host> row approved in sources.csv (a row for npr.org doesn't
+    cover feeds.npr.org), and robots.txt is checked for
     every feed and every redirect. Feeds carry only recent items, so run collect on a schedule to build
     a history. The analyze step keeps only items that match the query."""
     platform = "feeds"
@@ -2758,7 +2757,7 @@ def fetch_fulltext(df: pd.DataFrame, allowed: list[str], cache_dir: Path, min_in
             refusal = policy_refusal(r.url, "fetch-text")
             if refusal:
                 status, rep["why"] = "blocked:site-policy", refusal
-            elif not _domain_in(dom, allowed):
+            elif dom not in allowed:
                 rep["skipped"]["not-allowed"] += 1
                 continue
             elif stopped:
@@ -3522,7 +3521,7 @@ def stream_refusal(url: str, allowed) -> str:
     fetch_media checks each request again as it downloads."""
     def host_ok(u):
         d = domain_of(u)
-        if not _domain_in(d, allowed or []):
+        if d not in (allowed or []):
             return f"{d} is not approved for transcription (add video:{d} to sources.csv after reading its terms)"
         return policy_refusal(u, "transcribe") or ("" if ROBOTS.check(u)[0] else f"robots.txt disallows {d}")
     why = host_ok(url)
@@ -5797,12 +5796,12 @@ def approval(reg: dict | None, key: str) -> tuple[bool, str]:
     if reg is None:
         return False, "the run folder has no sources.csv. Run init first, then approve each source you will use"
     row = reg.get(key)
-    if row is None and dom:          # feeds.npr.org is covered by a row for npr.org
-        labels = dom.split(".")
-        row = next((reg[f"{kind}:{'.'.join(labels[i:])}"] for i in range(1, len(labels) - 1)
-                    if f"{kind}:{'.'.join(labels[i:])}" in reg), None)
     if row is None:
-        return False, f"sources.csv has no row for {key}. Run init with it, read its terms, then approve it"
+        labels = dom.split(".") if dom else []
+        parent = next((f"{kind}:{'.'.join(labels[i:])}" for i in range(1, len(labels) - 1)
+                       if f"{kind}:{'.'.join(labels[i:])}" in reg), "")
+        return False, (f"sources.csv has no row for {key}. Run init with it, read its terms, then approve it"
+                       + (f". The row for {parent} doesn't cover its subdomains" if parent else ""))
     decision = str(row.get("decision", "")).strip().lower()
     if decision not in APPROVE_WORDS:
         return False, f"sources.csv does not approve {key} (decision: {decision or 'blank'})"
@@ -6039,11 +6038,10 @@ def retention_days(text) -> int | None:
 
 
 def permission_key(reg: dict | None, kind: str, dom: str) -> str:
-    """The sources.csv row that approves this domain for this kind ('site', 'fulltext', 'video'), or ''. A row
-    for npr.org covers feeds.npr.org."""
-    labels = (dom or "").split(".")
-    return next((f"{kind}:{'.'.join(labels[i:])}" for i in range(len(labels) - 1)
-                 if f"{kind}:{'.'.join(labels[i:])}" in (reg or {})), "")
+    """The sources.csv row for exactly this domain and kind ('site', 'fulltext', 'video'), or ''. A row for
+    npr.org doesn't cover feeds.npr.org."""
+    key = f"{kind}:{(dom or '').lower().removeprefix('www.')}"
+    return key if dom and key in (reg or {}) else ""
 
 
 def stale_robots(reg: dict | None, today: date | None = None) -> list[str]:
@@ -6363,17 +6361,6 @@ def licensed_domains(reg: dict | None) -> list[str]:
     return out
 
 
-def rejected_domains(reg: dict | None, kind: str) -> list[str]:
-    """Domains with a row of this kind (site, fulltext, video) in sources.csv that is not approved. A parent row covers its
-    subdomains, so a rejected row for a subdomain keeps it out (Http._guard)."""
-    out = []
-    for key in (reg or {}):
-        k, _, dom = key.partition(":")
-        if dom and k == kind and not approval(reg, key)[0]:
-            out.append(dom)
-    return out
-
-
 def plan_source(name: str, a, reg) -> dict:
     """What collect may do with one source: whether it is approved, why not, the hosts it would contact
     once approved, and the sites or feeds left after the approvals. collect --dry-run prints this and stops."""
@@ -6497,7 +6484,7 @@ def cmd_collect(a):
         raise SystemExit(f"Set {CONTACT_ENV} to your email or website first, so every request says who is asking "
                          f"(for example: export {CONTACT_ENV}=you@example.org).")
     require_ethics(data, "collect")
-    HTTP.licensed, HTTP.rejected = licensed_domains(reg), rejected_domains(reg, "site")
+    HTTP.licensed = licensed_domains(reg)
     HTTP.domain_interval = registry_intervals(reg)
     HTTP.keep_raw = bool(a.keep_raw)
     HTTP.site_budget = a.max_requests_per_site
@@ -6618,16 +6605,16 @@ def cmd_fetch_text(a):
     approved = [k.split(":", 1)[1] for k in (reg or {}) if k.startswith("fulltext:") and approval(reg, k)[0]]
     domains = approved
     if a.domains:
-        domains = [d for d in a.domains if _domain_in(d.lower().removeprefix("www."), approved)]
+        domains = [d.lower().removeprefix("www.") for d in a.domains if d.lower().removeprefix("www.") in approved]
         for d in a.domains:
-            if d not in domains:
+            if d.lower().removeprefix("www.") not in domains:
                 print(f"{d}: skipped. {approval(reg, 'fulltext:' + d.lower().removeprefix('www.'))[1]}.")
     if not domains:
         raise SystemExit("fetch-text reads article pages only from domains approved in sources.csv. For each one, read the "
                          "site's terms, run init --fulltext DOMAIN to add its row, then set decision=approve, date_checked "
                          "and reviewer. Blocked and headlines-only sites (SITE_RULES) can't be approved.")
     HTTP.bind(data, "fetch-text", allowed=domains)
-    HTTP.licensed, HTTP.rejected = licensed_domains(reg), rejected_domains(reg, "fulltext")
+    HTTP.licensed = licensed_domains(reg)
     HTTP.domain_interval = registry_intervals(reg)
     HTTP.keep_raw = bool(a.keep_raw)
     HTTP.site_budget = a.max_requests_per_site
@@ -6957,7 +6944,7 @@ def cmd_transcribe(a):
                          "run init --video DOMAIN to add its row, then set decision=approve, date_checked and reviewer.")
     require_ethics(data, "transcribe")
     HTTP.bind(data, "transcribe", allowed=allowed)
-    HTTP.licensed, HTTP.rejected = licensed_domains(reg), rejected_domains(reg, "video")
+    HTTP.licensed = licensed_domains(reg)
     out = transcribe_videos(cands, data / "videos", WhisperTranscriber(a.model), max_seconds=a.max_minutes * 60,
                             min_prob=a.min_language_prob, limit=a.max_videos, allowed=allowed)
     HTTP.bind(None, "")
@@ -7944,7 +7931,8 @@ def _selftest_policy(tmp: Path):
     assert approval(reg, "gdelt")[0] and not approval(reg, "bluesky")[0] and "approval_ref" in approval(reg, "reddit")[1]
     assert not approval(reg, "site:bbc.com")[0] and "headlines only" in approval(reg, "fulltext:ghanaweb.com")[1]
     assert approval(reg, "site:citinewsroom.com")[0] and "init" in approval(None, "gdelt")[1]
-    assert approval(reg, "site:feeds.citinewsroom.com")[0] and not approval(reg, "site:newsroom.com")[0]
+    assert not approval(reg, "site:feeds.citinewsroom.com")[0] and not approval(reg, "site:newsroom.com")[0]
+    assert "doesn't cover its subdomains" in approval(reg, "site:feeds.citinewsroom.com")[1]
     _approve_for_test(tmp / "reg2", ["reddit"], ref="R4R-123")
     assert approval(load_registry(tmp / "reg2"), "reddit")[0]
     assert news_candidates(None, None) == [] and news_candidates(None, ["example.org"])[0][0] == "example.org"
@@ -8224,8 +8212,8 @@ def _selftest_optouts(tmp: Path):
 
 
 def _selftest_review_fixes(tmp: Path):
-    """The fixes from the 2.5.0 compliance review: size limits, raw pages, RSL licences on every route, rejected
-    subdomains, rate_limits, crawl-delay logging, purge --expired, the recheck age, YouTube units and the
+    """The fixes from the 2.5.0 compliance review: size limits, raw pages, RSL licences on every route, exact-host
+    approvals, rate_limits, crawl-delay logging, purge --expired, the recheck age, YouTube units and the
     conditions policy-audit lists."""
     global HTTP, MAX_RESPONSE_BYTES
     saved, saved_max, saved_usage = HTTP, MAX_RESPONSE_BYTES, os.environ.get(USAGE_ENV)
@@ -8274,21 +8262,26 @@ def _selftest_review_fixes(tmp: Path):
             raise AssertionError("a licensed site's TDM reservation was ignored")
         except Blocked as e:
             assert e.kind == "tdm", e.kind
-        # a parent row covers subdomains, and a rejected subdomain row keeps that subdomain out
+        # a row covers its exact host only: a subdomain needs its own approved row
         reg = {"site:par.example": {"decision": "approve", "reviewer": "t", "date_checked": str(date.today()),
                                     "terms_url": "https://par.example/terms"},
-               "site:shop.par.example": {"decision": "reject"}}
-        assert rejected_domains(reg, "site") == ["shop.par.example"] and rejected_domains(reg, "fulltext") == []
-        HTTP = Http(transport=FakeWeb({"https://news.par.example/": (200, {}, "ok"), "https://shop.par.example/": (200, {}, "no")}),
-                    min_interval=0)
-        HTTP.bind(tmp, "feeds", allowed=["par.example"])
-        HTTP.rejected = rejected_domains(reg, "site")
-        assert HTTP.get_text("https://news.par.example/feed") == "ok"
+               "site:news.par.example": {"decision": "approve", "reviewer": "t", "date_checked": str(date.today()),
+                                         "terms_url": "https://par.example/terms"}}
+        assert approval(reg, "site:par.example")[0] and approval(reg, "site:news.par.example")[0]
+        ok_, why_ = approval(reg, "site:shop.par.example")
+        assert not ok_ and "doesn't cover its subdomains" in why_, why_
+        assert permission_key(reg, "site", "www.par.example") == "site:par.example"
+        assert permission_key(reg, "site", "shop.par.example") == ""
+        assert _hosts_approved(reg, ["par.example", "news.par.example", "shop.par.example"])[0] == ["par.example", "news.par.example"]
+        HTTP = Http(transport=FakeWeb({"https://news.par.example/": (200, {}, "ok"), "https://shop.par.example/": (200, {}, "no"),
+                                       "https://www.par.example/": (200, {}, "home")}), min_interval=0)
+        HTTP.bind(tmp, "feeds", allowed=["par.example", "news.par.example"])
+        assert HTTP.get_text("https://news.par.example/feed") == "ok" and HTTP.get_text("https://www.par.example/") == "home"
         try:
             HTTP.get_text("https://shop.par.example/feed")
-            raise AssertionError("a rejected subdomain was read")
+            raise AssertionError("a subdomain without its own row was read")
         except Blocked as e:
-            assert e.kind == "unapproved"
+            assert e.kind == "unapproved" and "its own row" in str(e)
         # rate_limits notes set the pace
         assert rate_interval("1 request every 10 seconds") == 10 and rate_interval("6 per minute") == 10
         assert rate_interval("100 requests per hour") == 36 and rate_interval("be polite") is None
@@ -8802,11 +8795,11 @@ def _selftest_section_f(tmp: Path) -> None:
     regd["site:paper.example"]["retention_rule"] = "delete after 7 days"
     old = (datetime.now(timezone.utc) - timedelta(days=8)).isoformat()
     sp = [Post("bluesky", "b1", "a post", "2026-03-01T00:00:00+00:00", author_handle="jane.bsky.social", author_name="Jane Doe"),
-          Post("news", "n1", "a headline", "2026-03-01T00:00:00+00:00", url="https://news.paper.example/a", collected_at=old)]
+          Post("news", "n1", "a headline", "2026-03-01T00:00:00+00:00", url="https://www.paper.example/a", collected_at=old)]
     stamp_provenance(sp[:1], "bluesky", regd, d, keep_names=True)
     stamp_provenance(sp[1:], "news", regd, d)
     assert sp[0].author_name == "" and sp[0].permission_id == "bluesky" and sp[0].route == "official API"
-    assert sp[1].permission_id == "site:paper.example" and sp[1].publisher == "news.paper.example" and sp[1].route.startswith("publisher")
+    assert sp[1].permission_id == "site:paper.example" and sp[1].publisher == "paper.example" and sp[1].route.startswith("publisher")
     ids = pd.read_parquet(d / IDENTITY_FILE)
     assert ids["author_name"].tolist() == ["Jane Doe"]
     save_posts(sp, d, "prov")
