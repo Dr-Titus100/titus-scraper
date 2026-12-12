@@ -2072,9 +2072,11 @@ def hold_reasons(df: pd.DataFrame, data=None, include=()) -> pd.Series:
     if not len(df):
         return pd.Series("", index=df.index, dtype=object)
     doms = df["url"].fillna("").astype(str).map(domain_of) if "url" in df else pd.Series("", index=df.index)
-    if "publisher" in df:            # an item whose url allowed_fields dropped still names its outlet
+    if "publisher" in df:            # an item whose url allowed_fields dropped still names its outlet or server
         pubs = df["publisher"].fillna("").astype(str).str.lower().str.removeprefix("www.")
         doms = doms.where(doms != "", pubs.where(pubs.str.contains(".", regex=False), ""))
+    if "platform" in df:             # older folders: the platform's own policy domain
+        doms = doms.where(doms != "", df["platform"].fillna("").astype(str).map(lambda x: PLATFORM_DOMAINS.get(x, "")))
     if "author_handle" in df:
         doms = doms.where(doms != "", df["author_handle"].fillna("").astype(str).str.lower())
     plats = df["platform"].fillna("").astype(str) if "platform" in df else pd.Series("", index=df.index)
@@ -3236,6 +3238,9 @@ def flow_edges(g, top=40) -> list[dict]:
 
 NEWS_PLATFORMS = {"news", "nytimes", "guardian", "gdelt"}
 SOCIAL_PLATFORMS = {"bluesky", "mastodon", "youtube", "reddit", "threads", "instagram"}
+# the terms register domain of a platform, for an item that has no url left (allowed_fields)
+PLATFORM_DOMAINS = {"bluesky": "bsky.app", "reddit": "reddit.com", "youtube": "youtube.com", "threads": "threads.com",
+                    "instagram": "instagram.com", "guardian": "theguardian.com", "nytimes": "nytimes.com"}
 
 
 def is_news(df) -> pd.Series:
@@ -5923,24 +5928,42 @@ def limit_fields(p: "Post", allowed: set) -> list[str]:
 
 
 def publication_rules(data) -> dict:
-    """{sources.csv key: parsed publication_rule} for the approved rows that have one."""
+    """{sources.csv key: parsed publication_rule} for every row that has one, approved or not: a rule keeps
+    governing the items a row let in after the approval expires or is withdrawn. A rule that can't be read
+    counts as the strictest one short of no publication, with its error kept under 'error'."""
     reg = load_registry(data) if data else None
     out = {}
     for key, row in (reg or {}).items():
-        rules, _ = parse_publication_rule(row.get("publication_rule"))
-        if rules and approval(reg, key)[0]:
+        rules, why = parse_publication_rule(row.get("publication_rule"))
+        if why:
+            out[key] = {"cite": [], "no_quotes": True, "counts_only": True, "no_publication": False, "error": why}
+        elif rules:
             out[key] = rules
     return out
 
 
+def rule_keys(df: pd.DataFrame) -> pd.Series:
+    """The sources.csv rows whose conditions govern each item: the row that let it in (permission_id) and,
+    for an article whose text fetch-text filled in, the fulltext:<host> row that allowed the fetch."""
+    if not len(df):
+        return pd.Series([], index=df.index, dtype=object)
+    pid = df["permission_id"].fillna("").astype(str).str.lower() if "permission_id" in df else pd.Series("", index=df.index)
+    host = df["url"].fillna("").astype(str).map(domain_of) if "url" in df else pd.Series("", index=df.index)
+    if "publisher" in df:
+        host = host.where(host != "", df["publisher"].fillna("").astype(str).str.lower().str.removeprefix("www."))
+    fetched = (df["fulltext_status"].fillna("").astype(str) == "fetched") if "fulltext_status" in df else pd.Series(False, index=df.index)
+    return pd.Series([tuple(k for k in (p, f"fulltext:{h}" if f and h else "") if k) for p, h, f in zip(pid, host, fetched)],
+                     index=df.index, dtype=object)
+
+
 def unlisted_mask(df: pd.DataFrame, data) -> pd.Series:
-    """True for items whose approving row (permission_id) says counts only or no publication. They stay in the
-    counts, out of the reading packet and out of the report's lists of sources."""
+    """True for items governed by a row whose publication_rule says counts only or no publication (or can't be
+    read). They stay in the counts, out of the reading packet and out of the report's lists of sources."""
     mask = pd.Series(False, index=df.index)
-    if not data or not len(df) or "permission_id" not in df:
+    if not data or not len(df):
         return mask
-    shut = [k for k, r in publication_rules(data).items() if r["counts_only"] or r["no_publication"]]
-    return df["permission_id"].fillna("").astype(str).str.lower().isin(shut) if shut else mask
+    shut = {k for k, r in publication_rules(data).items() if r["counts_only"] or r["no_publication"]}
+    return rule_keys(df).map(lambda ks: any(k in shut for k in ks)).astype(bool) if shut else mask
 
 
 def _quote_shingles(text: str, n: int = _QUOTE_WORDS) -> set:
@@ -5955,13 +5978,14 @@ def publication_problems(data, blog_text: str) -> list[str]:
     if not rules or not (Path(data) / "raw").exists():
         return []
     df = load_posts(data)
-    if "permission_id" not in df:
-        return []
-    keys = df["permission_id"].fillna("").astype(str).str.lower()
+    keys = rule_keys(df)
     low, blog_sh, out = (blog_text or "").lower(), _quote_shingles(blog_text), []
     for key, r in sorted(rules.items()):
-        items = df[keys == key]
+        items = df[keys.map(lambda ks: key in ks).astype(bool)] if len(df) else df
         if not len(items):
+            continue
+        if r.get("error"):
+            out.append(f"{key}: its publication_rule can't be read ({r['error']}). Fix it in sources.csv first")
             continue
         if r["no_publication"]:
             out.append(f"{key}: its publication_rule says no publication, and the data holds {len(items):,} of its items. "
@@ -7291,7 +7315,7 @@ def stamp_provenance(posts: list, name: str, reg: dict | None, data, keep_names:
         except ValueError:
             coll = now
         p.source_adapter, p.permission_id, p.route = name, key, WEB_ROUTES.get(name, "official API")
-        p.publisher = dom if (web or name in ("nytimes", "guardian")) and dom else p.platform
+        p.publisher = dom or PLATFORM_DOMAINS.get(p.platform, p.platform)   # kept even if allowed_fields drops the url
         p.expires_at = (coll + timedelta(days=min(d for d in days if d))).isoformat()
         allowed = parse_allowed_fields((reg or {}).get(key, {}).get("allowed_fields"))[0]
         if allowed is not None:
@@ -7828,6 +7852,28 @@ def _selftest_policy(tmp: Path):
     rows.loc[rows["source"] == "gdelt", "publication_rule"] = "no publication"
     rows.to_csv(fr / "sources.csv", index=False)
     assert "no publication" in publication_problems(fr, "")[0]
+    # a rule outlives its approval: it still governs the items the row let in
+    rows.loc[rows["source"] == "gdelt", "decision"] = "reject"
+    rows.to_csv(fr / "sources.csv", index=False)
+    assert not approval(load_registry(fr), "gdelt")[0] and "no publication" in publication_problems(fr, "")[0]
+    rows.loc[rows["source"] == "gdelt", ["decision", "publication_rule"]] = ["approve", ""]
+    rows.loc[rows["source"] == "fulltext:x.example", ["allowed_fields", "publication_rule"]] = ["", "counts only"]
+    rows.to_csv(fr / "sources.csv", index=False)
+    # an article whose text came through a fulltext: row is governed by that row too
+    ft = pd.DataFrame({"url": ["https://x.example/a", "https://x.example/b"], "platform": ["news", "news"],
+                       "permission_id": ["gdelt", "gdelt"], "fulltext_status": ["fetched", "metadata-only"]})
+    assert rule_keys(ft).tolist() == [("gdelt", "fulltext:x.example"), ("gdelt",)]
+    assert unlisted_mask(ft, fr).tolist() == [True, False]
+    # a post whose url allowed_fields dropped keeps its policy domain
+    rp = [Post(platform="reddit", post_id="r1", text="a reddit post", created_at="2026-01-02T00:00:00+00:00",
+               url="https://www.reddit.com/r/a/comments/1/x/", author_handle="someone")]
+    stamp_provenance(rp, "reddit", {}, fr)
+    assert rp[0].publisher == "reddit.com"
+    limit_fields(rp[0], {"text", "date"})
+    rdf = pd.DataFrame([{"url": rp[0].url, "platform": "reddit", "publisher": rp[0].publisher, "author_handle": rp[0].author_handle}])
+    assert rdf["url"].iloc[0] == "" and hold_reasons(rdf).tolist() == ["terms"], hold_reasons(rdf).tolist()
+    old_rd = pd.DataFrame({"url": [""], "platform": ["reddit"], "publisher": ["reddit"], "author_handle": [""]})
+    assert hold_reasons(old_rd).tolist() == ["terms"], "older folders fall back on the platform's domain"
     hh = [{"headline": "FT story", "links": [{"title": "FT story", "url": "https://www.ft.com/x"},
                                               {"title": "Same story elsewhere", "url": "https://x.example/y"}]},
           {"headline": "Only FT", "links": [{"title": "Only FT", "url": "https://www.ft.com/z"}]}]
