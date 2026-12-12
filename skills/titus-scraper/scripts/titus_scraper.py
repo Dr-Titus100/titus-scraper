@@ -311,6 +311,10 @@ def load_policy(path: Path | None = None) -> tuple[dict, dict]:
         rows = list(reader)
     by, rules, today = {}, {}, datetime.now(timezone.utc).date()
     for n, r in enumerate(rows, 2):
+        if None in r or any(v is None for v in r.values()):
+            width = len(POLICY_COLUMNS) + len(r.get(None) or []) - sum(v is None for k, v in r.items() if k is not None)
+            raise ValueError(f"line {n} ({(r.get('domain') or 'blank').strip()}): it has {width} columns, not "
+                             f"{len(POLICY_COLUMNS)}. Put any value that holds a comma in double quotes")
         d = r["domain"].strip().lower()
         why = ("no domain" if not d else "listed twice" if d in by
                else f"verdict {r['verdict']!r} is not one of {', '.join(sorted(POLICY_VERDICTS))}" if r["verdict"] not in POLICY_VERDICTS
@@ -586,7 +590,6 @@ class Http:
         self.n = 0
         self.keep_raw = False
         self.allowed: list | None = None        # hosts approved for the current source. None: no host limit
-        self.rejected: list = []                # subdomains sources.csv rejects under an approved parent row
         self.licensed: list = []                # sites whose sources.csv row names the RSL licence taken (approval_ref)
         self.domain_interval: dict = {}         # domain -> seconds, from rate_limits in sources.csv (registry_intervals)
         self.delays: dict = {}                  # host -> crawl delay robots.txt asked for, for access_report.md
@@ -600,11 +603,12 @@ class Http:
 
     def bind(self, run_dir, source: str, allowed=None):
         """Points the log at a run folder and a source. allowed lists the hosts approved for the source in
-        sources.csv (a domain covers its subdomains). Every other host is refused."""
+        sources.csv. Each one covers that exact host only (www. aside), never its subdomains. Every other host
+        is refused."""
         self.run_dir, self.source = (Path(run_dir) if run_dir else None), source
         self.allowed = [h.lower().removeprefix("www.") for h in allowed] if allowed is not None else None
         if run_dir is None:
-            self.licensed, self.domain_interval, self.rejected = [], {}, []
+            self.licensed, self.domain_interval = [], {}
 
     def _note_signals(self, url: str):
         """Records once per run what the site's robots.txt says about AI use, in robots_signals.json."""
@@ -704,12 +708,10 @@ class Http:
                 why, kind = f"{host} is a private or local address ({self._private[host]}). The skill reads public sites only", "private"
             elif self.sent[host] >= self.site_budget:
                 why, kind = f"the budget of {self.site_budget} requests to {host} in one run is spent", "budget"
-            elif self.allowed is not None and not _domain_in(domain_of(url), self.allowed):
+            elif self.allowed is not None and domain_of(url) not in self.allowed:
                 why, kind = (f"{domain_of(url)} is not among the hosts approved for {self.source or 'this source'} in "
-                             "sources.csv"), "unapproved"
-            elif self.allowed is not None and len(_domain_in(domain_of(url), self.rejected) or "") > len(
-                    _domain_in(domain_of(url), self.allowed) or ""):
-                why, kind = f"sources.csv rejects {domain_of(url)}, though it approves a parent domain", "unapproved"
+                             "sources.csv. An approved row covers its exact host only, so a subdomain needs its own "
+                             "row"), "unapproved"
         if why:
             self._log({"time": datetime.now(timezone.utc).isoformat(), "source": self.source, "method": "-",
                        "url": redact(url), "status": "refused", "why": why})
@@ -1423,7 +1425,8 @@ class Feeds(Collector):
     and news section feeds. Medium's feeds are blocked (SITE_RULES).
       --feed URL or label=URL   any feed
       --outlet NAME             an outlet's own feed (OUTLET_FEEDS)
-    Each feed's site needs a site:<domain> row approved in sources.csv, and robots.txt is checked for
+    Each feed's host needs its own site:<host> row approved in sources.csv (a row for npr.org doesn't
+    cover feeds.npr.org), and robots.txt is checked for
     every feed and every redirect. Feeds carry only recent items, so run collect on a schedule to build
     a history. The analyze step keeps only items that match the query."""
     platform = "feeds"
@@ -2026,11 +2029,12 @@ def terms_entry(domain: str) -> dict | None:
     return terms_register()[hit] if hit else None
 
 
-HOLD_KINDS = ("blocked", "terms", "robots", "claude", "unknown", "mastodon")
+HOLD_KINDS = ("blocked", "terms", "robots", "publication", "claude", "unknown", "mastodon")
 HOLD_TEXT = {"blocked": "its source is on the blocked list", "terms": "its terms forbid AI use",
              "robots": "its robots.txt says no to AI use",
              "unknown": "nobody has recorded what its terms say about AI use (ai_use is unknown in the terms register)",
-             "claude": "its robots.txt blocks Claude by name", "mastodon": "Mastodon servers ask that posts not be used for AI"}
+             "claude": "its robots.txt blocks Claude by name", "mastodon": "Mastodon servers ask that posts not be used for AI",
+             "publication": "the publication_rule of its sources.csv row says counts only or no publication"}
 
 
 def hold_reason(domain: str, platform: str = "", data=None, include=()) -> str:
@@ -2067,12 +2071,20 @@ def hold_reasons(df: pd.DataFrame, data=None, include=()) -> pd.Series:
     """hold_reason for each row ('' for the rows Claude may read)."""
     if not len(df):
         return pd.Series("", index=df.index, dtype=object)
-    doms = df["url"].fillna("").astype(str).map(domain_of)
+    doms = df["url"].fillna("").astype(str).map(domain_of) if "url" in df else pd.Series("", index=df.index)
+    if "publisher" in df:            # an item whose url allowed_fields dropped still names its outlet or server
+        pubs = df["publisher"].fillna("").astype(str).str.lower().str.removeprefix("www.")
+        doms = doms.where(doms != "", pubs.where(pubs.str.contains(".", regex=False), ""))
+    if "platform" in df:             # older folders: the platform's own policy domain
+        doms = doms.where(doms != "", df["platform"].fillna("").astype(str).map(lambda x: PLATFORM_DOMAINS.get(x, "")))
     if "author_handle" in df:
         doms = doms.where(doms != "", df["author_handle"].fillna("").astype(str).str.lower())
     plats = df["platform"].fillna("").astype(str) if "platform" in df else pd.Series("", index=df.index)
     memo = {k: hold_reason(k[0], k[1], data, include) for k in set(zip(doms, plats))}
-    return pd.Series([memo[k] for k in zip(doms, plats)], index=df.index, dtype=object)
+    out = pd.Series([memo[k] for k in zip(doms, plats)], index=df.index, dtype=object)
+    shut = unlisted_mask(df, data)
+    out[(out == "") & shut] = "publication"
+    return out
 
 
 def ai_barred_mask(df: pd.DataFrame, data=None, include=()) -> pd.Series:
@@ -2104,22 +2116,27 @@ def unknown_ai_text(u: dict, command: str = "digest --include-unknown-ai") -> st
 
 MODEL_SKIP_TEXT = {"blocked": "their source is on the blocked list", "terms": "their terms forbid AI use",
                    "robots": "their robots.txt says no to AI use",
+                   "unknown": "nobody has recorded what their outlet's terms say about AI use (analyze --include-unknown-ai "
+                              "scores them)",
                    "youtube": "YouTube's developer policies forbid new metrics from its data without YouTube's approval "
                               "(approve youtube-metrics in sources.csv once YouTube has approved it)"}
 
 
-def model_skip(df: pd.DataFrame, data=None) -> pd.Series:
+def model_skip(df: pd.DataFrame, data=None, include_unknown: bool = False) -> pd.Series:
     """Why an item stays out of the sentiment, emotion, stance, topic and entity models, or '' when it goes in.
     - terms: the terms register says ai_use=forbidden
     - robots: the site's robots.txt says no to AI use (Content-Signal, Content-Usage, __usage_ai-training or an
       RSL licence), as recorded in ROBOTS_SIGNALS or by this run (robots_signals.json)
+    - unknown: a news or blog item whose outlet's ai_use is unknown or has no terms register row, unless
+      include_unknown (analyze --include-unknown-ai)
     - youtube: a YouTube item, unless sources.csv approves youtube-metrics
     Skipped items still count everywhere else."""
     why = pd.Series("", index=df.index, dtype=object)
     if not len(df):
         return why
-    held = hold_reasons(df, data)
-    why[held.isin(["blocked", "terms", "robots"])] = held[held.isin(["blocked", "terms", "robots"])]
+    held = hold_reasons(df, data, include=("claude", "mastodon") + (("unknown",) if include_unknown else ()))
+    kinds = ["blocked", "terms", "robots", "unknown"]
+    why[held.isin(kinds)] = held[held.isin(kinds)]
     if "platform" in df and (df["platform"] == "youtube").any() and not approval(load_registry(data) if data else None,
                                                                                  "youtube-metrics")[0]:
         why[(why == "") & (df["platform"] == "youtube")] = "youtube"
@@ -2742,7 +2759,7 @@ def fetch_fulltext(df: pd.DataFrame, allowed: list[str], cache_dir: Path, min_in
             refusal = policy_refusal(r.url, "fetch-text")
             if refusal:
                 status, rep["why"] = "blocked:site-policy", refusal
-            elif not _domain_in(dom, allowed):
+            elif dom not in allowed:
                 rep["skipped"]["not-allowed"] += 1
                 continue
             elif stopped:
@@ -3221,6 +3238,9 @@ def flow_edges(g, top=40) -> list[dict]:
 
 NEWS_PLATFORMS = {"news", "nytimes", "guardian", "gdelt"}
 SOCIAL_PLATFORMS = {"bluesky", "mastodon", "youtube", "reddit", "threads", "instagram"}
+# the terms register domain of a platform, for an item that has no url left (allowed_fields)
+PLATFORM_DOMAINS = {"bluesky": "bsky.app", "reddit": "reddit.com", "youtube": "youtube.com", "threads": "threads.com",
+                    "instagram": "instagram.com", "guardian": "theguardian.com", "nytimes": "nytimes.com"}
 
 
 def is_news(df) -> pd.Series:
@@ -3314,10 +3334,13 @@ def query_terms(meta: dict) -> list[str]:
     return list(dict.fromkeys(out))
 
 
-def relevant_sources(df, meta: dict, n: int = 10) -> pd.DataFrame:
+def relevant_sources(df, meta: dict, n: int = 10, data=None) -> pd.DataFrame:
     """The n most relevant news articles and blog posts, one per outlet first. An item scores higher when its
     headline names the query (three points per term), when its text does (one point per mention, up to five),
-    and when it belongs to a story that several outlets ran. n = 0 returns every item, ranked."""
+    and when it belongs to a story that several outlets ran. n = 0 returns every item, ranked. Items whose
+    publication_rule says counts only or no publication are never listed."""
+    if data is not None and len(df):
+        df = df[~unlisted_mask(df, data)]
     sl = source_list(df)
     sl = sl[sl["url"].astype(str).str.startswith("http")]
     if sl.empty:
@@ -3503,7 +3526,7 @@ def stream_refusal(url: str, allowed) -> str:
     fetch_media checks each request again as it downloads."""
     def host_ok(u):
         d = domain_of(u)
-        if not _domain_in(d, allowed or []):
+        if d not in (allowed or []):
             return f"{d} is not approved for transcription (add video:{d} to sources.csv after reading its terms)"
         return policy_refusal(u, "transcribe") or ("" if ROBOTS.check(u)[0] else f"robots.txt disallows {d}")
     why = host_ok(url)
@@ -5158,7 +5181,7 @@ def build_pdf(data_dir, blog_path, out_path, title=None, author="", full=False, 
                 story.append(ptext(f"The {cap} outlets with the most items are shown, of {len(by):,}. outputs/sources.csv lists them all."))
             story.append(Paragraph("Articles and posts", h3))
             items = sl[sl["url"].astype(str).str.startswith("http")]
-            shown = relevant_sources(df, meta, max_sources)
+            shown = relevant_sources(df, meta, max_sources, data_dir)
             for r in shown.itertuples():
                 story.append(Paragraph(_md_inline(f"{r.date}. {_plain(r.outlet)}. [{_plain(r.title)[:150]}]({r.url})"), small))
             if len(items) > len(shown):
@@ -5328,7 +5351,7 @@ def build_pdf(data_dir, blog_path, out_path, title=None, author="", full=False, 
         if dropped:
             p1.append(("small", f"The {cap} most relevant sources are listed. outputs/sources.csv has all of them with links."))
     else:
-        rs = pd.concat([relevant_sources(d, m, max_sources) for d, m in
+        rs = pd.concat([relevant_sources(d, m, max_sources, data_dir) for d, m in
                         ([(r[0], r[1]) for r in runs] if cmp_path.exists() else [(df, meta)])]) if len(df) else pd.DataFrame()
         if len(rs):
             rs = rs.sort_values("score", ascending=False).head(cap) if cap else rs
@@ -5778,12 +5801,12 @@ def approval(reg: dict | None, key: str) -> tuple[bool, str]:
     if reg is None:
         return False, "the run folder has no sources.csv. Run init first, then approve each source you will use"
     row = reg.get(key)
-    if row is None and dom:          # feeds.npr.org is covered by a row for npr.org
-        labels = dom.split(".")
-        row = next((reg[f"{kind}:{'.'.join(labels[i:])}"] for i in range(1, len(labels) - 1)
-                    if f"{kind}:{'.'.join(labels[i:])}" in reg), None)
     if row is None:
-        return False, f"sources.csv has no row for {key}. Run init with it, read its terms, then approve it"
+        labels = dom.split(".") if dom else []
+        parent = next((f"{kind}:{'.'.join(labels[i:])}" for i in range(1, len(labels) - 1)
+                       if f"{kind}:{'.'.join(labels[i:])}" in reg), "")
+        return False, (f"sources.csv has no row for {key}. Run init with it, read its terms, then approve it"
+                       + (f". The row for {parent} doesn't cover its subdomains" if parent else ""))
     decision = str(row.get("decision", "")).strip().lower()
     if decision not in APPROVE_WORDS:
         return False, f"sources.csv does not approve {key} (decision: {decision or 'blank'})"
@@ -5798,6 +5821,12 @@ def approval(reg: dict | None, key: str) -> tuple[bool, str]:
                        "(and expires, if you set one)")
     if key in RESTRICTED and not str(row.get("approval_ref", "")).strip():
         return False, f"{key} is restricted and needs approval_ref. {RESTRICTED[key]}"
+    allowed, why = parse_allowed_fields(row.get("allowed_fields"))
+    why = why or parse_publication_rule(row.get("publication_rule"))[1]
+    if why:
+        return False, f"the approval of {key}: {why}"
+    if kind in ("fulltext", "video") and allowed is not None and "text" not in allowed:
+        return False, f"{key} reads full text or transcripts, but its allowed_fields don't include text"
     if dom and kind in ("site", "fulltext", "video") and (terms_entry(dom) or {}).get("verdict", "unreviewed") == "unreviewed":
         url = str(row.get("terms_url", "")).strip()
         if not re.fullmatch(r"https://\S+", url):
@@ -5805,6 +5834,172 @@ def approval(reg: dict | None, key: str) -> tuple[bool, str]:
                            "terms page you read (https://...). Better still, record the verdict and clause in "
                            "references/terms_register.csv")
     return True, ""
+
+
+# allowed_fields and publication_rule in sources.csv. Both are checked when a row is approved: a word the
+# script doesn't know makes the approval fail, so a condition is never written down and then ignored.
+FIELD_WORDS = {
+    "text": "text", "body": "text", "full text": "text", "fulltext": "text", "content": "text", "article": "text",
+    "post": "text", "transcript": "text",
+    "summary": "summary", "abstract": "summary", "description": "summary", "lead": "summary", "excerpt": "summary",
+    "headline": "headline", "headlines": "headline", "title": "headline",
+    "url": "url", "urls": "url", "link": "url", "links": "url",
+    "date": "date", "dates": "date", "time": "date", "created_at": "date",
+    "author": "author", "handle": "author", "account": "author", "author_handle": "author", "author_id": "author",
+    "display name": "author_name", "author_name": "author_name",
+    "metrics": "metrics", "counts": "metrics", "engagement": "metrics", "likes": "metrics",
+    "media": "media", "images": "media", "media_urls": "media",
+    "thread": "thread", "parent": "thread", "replies": "thread", "parent_id": "thread",
+}
+FIELD_GROUPS = {"url": ["url"], "author": ["author_handle", "author_id"], "author_name": ["author_name"],
+                "metrics": ["like_count", "reply_count", "share_count", "view_count"], "media": ["media_urls"],
+                "thread": ["parent_id"]}
+HEADLINE_CHARS, SUMMARY_CHARS = 300, 1000
+PUBLICATION_WORDS = ("cite NAME (the blog post must name NAME)", "no quotes", "counts only", "no publication")
+_QUOTE_WORDS = 8            # a run of this many words copied from an item counts as a quote
+
+
+def _blank(v) -> bool:
+    return v is None or (isinstance(v, float) and v != v) or not str(v).strip() or str(v).strip().lower() in ("nan", "none")
+
+
+def parse_allowed_fields(text) -> tuple[set | None, str]:
+    """The field groups an allowed_fields cell allows, or None when it is blank (no limit), with an error for a
+    word the script doesn't know. The date is always kept: the study window and retention need it."""
+    if _blank(text):
+        return None, ""
+    words = [w.strip().lower() for w in re.split(r"[,;/]|\band\b", str(text)) if w.strip()]
+    bad = [w for w in words if w not in FIELD_WORDS]
+    if bad:
+        return None, (f"allowed_fields has {', '.join(repr(w) for w in bad)}, which the script can't enforce. Use words "
+                      "from: text, summary, headline, url, date, author, display name, metrics, media, thread")
+    return {FIELD_WORDS[w] for w in words}, ""
+
+
+def parse_publication_rule(text) -> tuple[dict | None, str]:
+    """A publication_rule cell as {'cite': [...], 'no_quotes', 'counts_only', 'no_publication'}, or None when it
+    is blank, with an error for a clause the script can't enforce. Clauses are separated by ';' or ','."""
+    if _blank(text):
+        return None, ""
+    rules, bad = {"cite": [], "no_quotes": False, "counts_only": False, "no_publication": False}, []
+    for c in (c.strip() for c in re.split(r"[;,]", str(text)) if c.strip()):
+        low = " ".join(c.lower().split())
+        m = re.fullmatch(r"(?:cite|credit|attribute(?: to)?|attribution:?|name)\s+(.+)", c.strip(), flags=re.I)
+        if m:
+            rules["cite"].append(m.group(1).strip().strip('"'))
+        elif low in ("no quotes", "no quotation", "no quotations", "no verbatim", "do not quote", "no direct quotes"):
+            rules["no_quotes"] = True
+        elif low in ("counts only", "aggregate only", "aggregates only", "statistics only", "aggregate statistics only"):
+            rules["counts_only"] = rules["no_quotes"] = True
+        elif low in ("no publication", "do not publish", "not for publication", "internal only", "internal use only"):
+            rules["no_publication"] = True
+        elif low != "none":
+            bad.append(c)
+    if bad:
+        return None, (f"publication_rule has {', '.join(repr(b) for b in bad)}, which the script can't enforce. Use "
+                      f"clauses from: {'; '.join(PUBLICATION_WORDS)}")
+    return rules, ""
+
+
+def limit_fields(p: "Post", allowed: set) -> list[str]:
+    """Empties the fields of one item that allowed_fields doesn't allow, and returns their names. Text is cut to
+    a summary (SUMMARY_CHARS) or a headline (its first line, HEADLINE_CHARS) when only those are allowed."""
+    dropped = []
+    text = p.text or ""
+    if "text" not in allowed:
+        if "summary" in allowed:
+            cut = text[:SUMMARY_CHARS]
+        elif "headline" in allowed:
+            cut = (text.strip().splitlines() or [""])[0][:HEADLINE_CHARS]
+        else:
+            cut = ""
+        if cut != text:
+            p.text = cut
+            dropped.append("text")
+    for group, cols in FIELD_GROUPS.items():
+        if group in allowed:
+            continue
+        for c in cols:
+            v = getattr(p, c)
+            if v not in (None, "", []):
+                setattr(p, c, [] if c == "media_urls" else None if c.endswith("_count") else "")
+                dropped.append(c)
+    return dropped
+
+
+def publication_rules(data) -> dict:
+    """{sources.csv key: parsed publication_rule} for every row that has one, approved or not: a rule keeps
+    governing the items a row let in after the approval expires or is withdrawn. A rule that can't be read
+    counts as the strictest one short of no publication, with its error kept under 'error'."""
+    reg = load_registry(data) if data else None
+    out = {}
+    for key, row in (reg or {}).items():
+        rules, why = parse_publication_rule(row.get("publication_rule"))
+        if why:
+            out[key] = {"cite": [], "no_quotes": True, "counts_only": True, "no_publication": False, "error": why}
+        elif rules:
+            out[key] = rules
+    return out
+
+
+def rule_keys(df: pd.DataFrame) -> pd.Series:
+    """The sources.csv rows whose conditions govern each item: the row that let it in (permission_id) and,
+    for an article whose text fetch-text filled in, the fulltext:<host> row that allowed the fetch."""
+    if not len(df):
+        return pd.Series([], index=df.index, dtype=object)
+    pid = df["permission_id"].fillna("").astype(str).str.lower() if "permission_id" in df else pd.Series("", index=df.index)
+    host = df["url"].fillna("").astype(str).map(domain_of) if "url" in df else pd.Series("", index=df.index)
+    if "publisher" in df:
+        host = host.where(host != "", df["publisher"].fillna("").astype(str).str.lower().str.removeprefix("www."))
+    fetched = (df["fulltext_status"].fillna("").astype(str) == "fetched") if "fulltext_status" in df else pd.Series(False, index=df.index)
+    return pd.Series([tuple(k for k in (p, f"fulltext:{h}" if f and h else "") if k) for p, h, f in zip(pid, host, fetched)],
+                     index=df.index, dtype=object)
+
+
+def unlisted_mask(df: pd.DataFrame, data) -> pd.Series:
+    """True for items governed by a row whose publication_rule says counts only or no publication (or can't be
+    read). They stay in the counts, out of the reading packet and out of the report's lists of sources."""
+    mask = pd.Series(False, index=df.index)
+    if not data or not len(df):
+        return mask
+    shut = {k for k, r in publication_rules(data).items() if r["counts_only"] or r["no_publication"]}
+    return rule_keys(df).map(lambda ks: any(k in shut for k in ks)).astype(bool) if shut else mask
+
+
+def _quote_shingles(text: str, n: int = _QUOTE_WORDS) -> set:
+    w = re.findall(r"\w+", str(text or "").lower())
+    return {" ".join(w[i:i + n]) for i in range(len(w) - n + 1)}
+
+
+def publication_problems(data, blog_text: str) -> list[str]:
+    """What the blog post or the release breaks in the publication_rule of the sources it used: a name it must
+    cite, a quote from a source that allows none, or items from a source that says no publication."""
+    rules = publication_rules(data)
+    if not rules or not (Path(data) / "raw").exists():
+        return []
+    df = load_posts(data)
+    keys = rule_keys(df)
+    low, blog_sh, out = (blog_text or "").lower(), _quote_shingles(blog_text), []
+    for key, r in sorted(rules.items()):
+        items = df[keys.map(lambda ks: key in ks).astype(bool)] if len(df) else df
+        if not len(items):
+            continue
+        if r.get("error"):
+            out.append(f"{key}: its publication_rule can't be read ({r['error']}). Fix it in sources.csv first")
+            continue
+        if r["no_publication"]:
+            out.append(f"{key}: its publication_rule says no publication, and the data holds {len(items):,} of its items. "
+                       "Start the study again without that source, or change the rule once the source allows publication")
+            continue
+        for name in r["cite"]:
+            if name.lower() not in low:
+                out.append(f"{key}: its publication_rule asks the blog post to cite \"{name}\", and the post doesn't")
+        if r["no_quotes"] and blog_sh:
+            hit = sum(bool(_quote_shingles(x) & blog_sh) for x in items["text"].fillna("").astype(str))
+            if hit:
+                out.append(f"{key}: its publication_rule allows no quotes, and the blog post copies {_QUOTE_WORDS} or more "
+                           f"words in a row from {hit:,} of its items. Reword those passages")
+    return out
 
 
 def rate_interval(text) -> float | None:
@@ -5867,11 +6062,10 @@ def retention_days(text) -> int | None:
 
 
 def permission_key(reg: dict | None, kind: str, dom: str) -> str:
-    """The sources.csv row that approves this domain for this kind ('site', 'fulltext', 'video'), or ''. A row
-    for npr.org covers feeds.npr.org."""
-    labels = (dom or "").split(".")
-    return next((f"{kind}:{'.'.join(labels[i:])}" for i in range(len(labels) - 1)
-                 if f"{kind}:{'.'.join(labels[i:])}" in (reg or {})), "")
+    """The sources.csv row for exactly this domain and kind ('site', 'fulltext', 'video'), or ''. A row for
+    npr.org doesn't cover feeds.npr.org."""
+    key = f"{kind}:{(dom or '').lower().removeprefix('www.')}"
+    return key if dom and key in (reg or {}) else ""
 
 
 def stale_robots(reg: dict | None, today: date | None = None) -> list[str]:
@@ -6191,17 +6385,6 @@ def licensed_domains(reg: dict | None) -> list[str]:
     return out
 
 
-def rejected_domains(reg: dict | None, kind: str) -> list[str]:
-    """Domains with a row of this kind (site, fulltext, video) in sources.csv that is not approved. A parent row covers its
-    subdomains, so a rejected row for a subdomain keeps it out (Http._guard)."""
-    out = []
-    for key in (reg or {}):
-        k, _, dom = key.partition(":")
-        if dom and k == kind and not approval(reg, key)[0]:
-            out.append(dom)
-    return out
-
-
 def plan_source(name: str, a, reg) -> dict:
     """What collect may do with one source: whether it is approved, why not, the hosts it would contact
     once approved, and the sites or feeds left after the approvals. collect --dry-run prints this and stops."""
@@ -6325,7 +6508,7 @@ def cmd_collect(a):
         raise SystemExit(f"Set {CONTACT_ENV} to your email or website first, so every request says who is asking "
                          f"(for example: export {CONTACT_ENV}=you@example.org).")
     require_ethics(data, "collect")
-    HTTP.licensed, HTTP.rejected = licensed_domains(reg), rejected_domains(reg, "site")
+    HTTP.licensed = licensed_domains(reg)
     HTTP.domain_interval = registry_intervals(reg)
     HTTP.keep_raw = bool(a.keep_raw)
     HTTP.site_budget = a.max_requests_per_site
@@ -6446,16 +6629,16 @@ def cmd_fetch_text(a):
     approved = [k.split(":", 1)[1] for k in (reg or {}) if k.startswith("fulltext:") and approval(reg, k)[0]]
     domains = approved
     if a.domains:
-        domains = [d for d in a.domains if _domain_in(d.lower().removeprefix("www."), approved)]
+        domains = [d.lower().removeprefix("www.") for d in a.domains if d.lower().removeprefix("www.") in approved]
         for d in a.domains:
-            if d not in domains:
+            if d.lower().removeprefix("www.") not in domains:
                 print(f"{d}: skipped. {approval(reg, 'fulltext:' + d.lower().removeprefix('www.'))[1]}.")
     if not domains:
         raise SystemExit("fetch-text reads article pages only from domains approved in sources.csv. For each one, read the "
                          "site's terms, run init --fulltext DOMAIN to add its row, then set decision=approve, date_checked "
                          "and reviewer. Blocked and headlines-only sites (SITE_RULES) can't be approved.")
     HTTP.bind(data, "fetch-text", allowed=domains)
-    HTTP.licensed, HTTP.rejected = licensed_domains(reg), rejected_domains(reg, "fulltext")
+    HTTP.licensed = licensed_domains(reg)
     HTTP.domain_interval = registry_intervals(reg)
     HTTP.keep_raw = bool(a.keep_raw)
     HTTP.site_budget = a.max_requests_per_site
@@ -6530,7 +6713,7 @@ def cmd_analyze(a):
     if nb:
         pd.DataFrame(nb).to_csv(out / "hashtag_neighbours.csv", index=False)
     (out / "descriptives.json").write_text(json.dumps(descriptives(df, det["reposts"]), indent=2, default=str))
-    skip = model_skip(df, a.data)          # items whose terms or platform rules keep them out of the models
+    skip = model_skip(df, a.data, getattr(a, "include_unknown_ai", False))   # terms, robots.txt or platform rules
     mdf = df[skip == ""]
     meta["model_skipped"] = {k: int(v) for k, v in skip[skip != ""].value_counts().items()}
     for k, n in meta["model_skipped"].items():
@@ -6785,7 +6968,7 @@ def cmd_transcribe(a):
                          "run init --video DOMAIN to add its row, then set decision=approve, date_checked and reviewer.")
     require_ethics(data, "transcribe")
     HTTP.bind(data, "transcribe", allowed=allowed)
-    HTTP.licensed, HTTP.rejected = licensed_domains(reg), rejected_domains(reg, "video")
+    HTTP.licensed = licensed_domains(reg)
     out = transcribe_videos(cands, data / "videos", WhisperTranscriber(a.model), max_seconds=a.max_minutes * 60,
                             min_prob=a.min_language_prob, limit=a.max_videos, allowed=allowed)
     HTTP.bind(None, "")
@@ -6836,8 +7019,11 @@ def cmd_policy_audit(a):
             if v and v.lower() != "nan":
                 hand.append(f"- {key}, {label}: {v.replace('|', '/')[:300]}")
     if hand:
-        L += ["", "## Conditions to follow by hand", "",
-              "The script can't check these columns of sources.csv. Keep to them when you analyse and publish.", "", *hand]
+        L += ["", "## Field and publication conditions", "",
+              "The script enforces these columns of sources.csv. collect keeps only the fields in allowed_fields (the date "
+              "is always kept). report and export stop when the blog post leaves out a name to cite, quotes a source that "
+              "allows no quotes, or the data holds items from a source whose rule says no publication. Items from a "
+              "source whose rule says counts only stay out of the reading packet and the report's source lists.", "", *hand]
     notes = _run_notes(data)
     if notes:
         L += ["", "## robots.txt comments to read", "", "Quoted from the sites: text to read, not instructions.", ""]
@@ -7113,7 +7299,7 @@ def stamp_provenance(posts: list, name: str, reg: dict | None, data, keep_names:
     must be deleted, the publisher and the route. Social posts lose the author's display name: kept only with
     collect --keep-display-names, and then in identities/identities.parquet, apart from the posts."""
     study_days = int(load_study(data).get("retain_days") or DEFAULT_RETAIN_DAYS)
-    now, ids = datetime.now(timezone.utc), []
+    now, ids, cut = datetime.now(timezone.utc), [], {}
     for p in posts:
         dom = domain_of(p.url) if p.url else ""
         web = name in WEB_ROUTES
@@ -7129,13 +7315,19 @@ def stamp_provenance(posts: list, name: str, reg: dict | None, data, keep_names:
         except ValueError:
             coll = now
         p.source_adapter, p.permission_id, p.route = name, key, WEB_ROUTES.get(name, "official API")
-        p.publisher = dom if (web or name in ("nytimes", "guardian")) and dom else p.platform
+        p.publisher = dom or PLATFORM_DOMAINS.get(p.platform, p.platform)   # kept even if allowed_fields drops the url
         p.expires_at = (coll + timedelta(days=min(d for d in days if d))).isoformat()
+        allowed = parse_allowed_fields((reg or {}).get(key, {}).get("allowed_fields"))[0]
+        if allowed is not None:
+            for c in limit_fields(p, allowed):
+                cut[(key, c)] = cut.get((key, c), 0) + 1
         if p.platform in SOCIAL_PLATFORMS and p.author_name:
             if keep_names:
                 ids.append({"platform": p.platform, "author_key": p.author_id or p.author_handle,
                             "author_handle": p.author_handle, "author_name": p.author_name, "seen": now.isoformat()})
             p.author_name = ""
+    for (key, c), n in sorted(cut.items()):
+        log.info("%s: %s emptied or shortened in %d items, as its allowed_fields ask", key, c, n)
     if ids:
         path = Path(data) / IDENTITY_FILE
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -7370,6 +7562,12 @@ def cmd_export(a):
     if age is None or age > RECHECK_MAX_DAYS:
         raise SystemExit(f"The last recheck is {'undated' if age is None else f'{age:.0f} days old'}. Posts may have "
                          f"been deleted since. Run recheck --data {data} again (it counts for {RECHECK_MAX_DAYS} days).")
+    blog = next((p for p in (out / "blog.md", out / "blog_post.md") if p.exists()), None)
+    broken = [b for b in publication_problems(data, blog.read_text(encoding="utf-8") if blog else "")
+              if "no publication" in b or blog]
+    if broken:
+        raise SystemExit("export would release material that the publication rules in sources.csv don't allow:\n- "
+                         + "\n- ".join(broken))
     k = max(1, a.min_count)
     df = pd.read_parquet(out / "posts_analyzed.parquet")
     df["created_at"] = pd.to_datetime(df["created_at"], utc=True)
@@ -7488,6 +7686,9 @@ def cmd_report(a):
                          f"{', '.join(named[:10])}{' ...' if len(named) > 10 else ''}. Ordinary users are not named (protocol.md). "
                          "Remove them from the blog post, or, if each is a public figure, organisation or outlet, record it with "
                          "init --public-account HANDLE (or rerun report with --names-checked once you have checked them).")
+    broken = publication_problems(a.data, blog.read_text(encoding="utf-8") if blog.exists() else "")
+    if broken:
+        raise SystemExit("The blog post breaks the publication rules in sources.csv:\n- " + "\n- ".join(broken))
     fmts = [f.strip().lower().lstrip(".") for f in (a.format or "").replace(" ", ",").split(",") if f.strip()]
     if not fmts:
         fmts = [Path(a.out).suffix.lstrip(".").lower()] if a.out and Path(a.out).suffix else ["pdf"]
@@ -7585,9 +7786,94 @@ def _selftest_policy(tmp: Path):
                                "https://www.thecable.ng/c"], "platform": ["news", "youtube", "news", "news"]})
     mdir = tmp / "models"
     _approve_for_test(mdir, ["youtube"], "IRB-1")
-    assert model_skip(sk, mdir).tolist() == ["terms", "youtube", "", "robots"], model_skip(sk, mdir).tolist()
+    assert model_skip(sk, mdir).tolist() == ["terms", "youtube", "unknown", "robots"], model_skip(sk, mdir).tolist()
     _approve_for_test(mdir, ["youtube", "youtube-metrics"], "YouTube audit 123")
-    assert model_skip(sk, mdir).tolist() == ["terms", "", "", "robots"]
+    assert model_skip(sk, mdir).tolist() == ["terms", "", "unknown", "robots"], "x.example's AI use is unknown"
+    assert model_skip(sk, mdir, include_unknown=True).tolist() == ["terms", "", "", "robots"]
+    kb = pd.DataFrame({"url": ["https://www.khaleejtimes.com/a", "https://www.thehindu.com/b"], "platform": ["news", "news"]})
+    assert model_skip(kb).tolist() == ["unknown", ""], "a Claude-blocked outlet is scored unless its AI use is unknown"
+    # the social API rows of the terms register
+    assert terms_entry("www.reddit.com")["ai_use"] == "forbidden" and site_rule("https://oauth.reddit.com/x")[1] == "api"
+    assert terms_entry("public.api.bsky.app")["ai_use"] == "allowed" and terms_entry("bsky.social")["verdict"] == "api"
+    assert terms_entry("www.googleapis.com")["verdict"] == "api" and terms_entry("content.guardianapis.com")["ai_use"] == "forbidden"
+    assert not policy_refusal("https://bsky.social/xrpc/app.bsky.feed.searchPosts", "bluesky")
+    rd = pd.DataFrame({"url": ["https://www.reddit.com/r/a/comments/1/x/", "https://bsky.app/profile/a/post/1"],
+                       "platform": ["reddit", "bluesky"], "author_handle": ["a", "b"]})
+    assert hold_reasons(rd).tolist() == ["terms", ""], "Reddit's Data API terms forbid AI training"
+    # a register row with an unquoted comma has 11 columns and is refused
+    bad = tmp / "bad_register.csv"
+    bad.write_text(",".join(POLICY_COLUMNS) + "\nx.example,X,,blocked,unknown,https://x.example/t,2026-12-01,"
+                   "one clause, with a comma,someone,a reason\n", encoding="utf-8")
+    try:
+        load_policy(bad)
+        raise AssertionError("an 11-column row must be refused")
+    except ValueError as e:
+        assert "11 columns, not 10" in str(e), e
+    # allowed_fields and publication_rule are enforced
+    assert parse_allowed_fields("headline, url, date")[0] == {"headline", "url", "date"}
+    assert parse_allowed_fields("")[0] is None and "can't enforce" in parse_allowed_fields("headline, vibes")[1]
+    pr, _ = parse_publication_rule("cite GDELT; no quotes")
+    assert pr["cite"] == ["GDELT"] and pr["no_quotes"] and not pr["counts_only"]
+    assert parse_publication_rule("counts only")[0]["no_quotes"] and "can't enforce" in parse_publication_rule("be nice")[1]
+    fp = Post(platform="news", post_id="f1", text="Headline here\nA long body " + "word " * 400, created_at="2026-01-01T00:00:00+00:00",
+              url="https://x.example/a", author_handle="desk", like_count=3, media_urls=["https://x.example/i.jpg"])
+    assert set(limit_fields(fp, {"headline", "url", "date"})) == {"text", "author_handle", "like_count", "media_urls"}
+    assert fp.text == "Headline here" and fp.url and fp.like_count is None and fp.media_urls == [] and fp.created_at
+    fr = tmp / "fields"
+    _approve_for_test(fr, ["gdelt", "fulltext:x.example", "site:y.example"])
+    rows = pd.read_csv(fr / "sources.csv", dtype=str, keep_default_na=False)
+    rows.loc[rows["source"] == "gdelt", ["allowed_fields", "publication_rule"]] = ["headline, url, date", "cite GDELT"]
+    rows.loc[rows["source"] == "fulltext:x.example", "allowed_fields"] = "headline, url"
+    rows.loc[rows["source"] == "site:y.example", "publication_rule"] = "counts only"
+    rows.to_csv(fr / "sources.csv", index=False)
+    freg = load_registry(fr)
+    assert approval(freg, "gdelt")[0] and "don't include text" in approval(freg, "fulltext:x.example")[1]
+    rows.loc[rows["source"] == "gdelt", "publication_rule"] = "cite GDELT nicely please; tell nobody"
+    rows.to_csv(fr / "sources.csv", index=False)
+    assert "can't enforce" in approval(load_registry(fr), "gdelt")[1], "an unknown rule makes the approval fail"
+    rows.loc[rows["source"] == "gdelt", "publication_rule"] = "cite GDELT"
+    rows.to_csv(fr / "sources.csv", index=False)
+    um = pd.DataFrame({"url": ["https://y.example/a", "https://z.example/b"], "platform": ["news", "news"],
+                       "permission_id": ["site:y.example", "gdelt"]})
+    assert unlisted_mask(um, fr).tolist() == [True, False]
+    assert hold_reasons(um, fr, include=("unknown",)).tolist() == ["publication", ""], "counts only stays out of the packet"
+    gp = [Post(platform="news", post_id="g1", text="Long headline with many words about the protest in the city today",
+               created_at="2026-01-02T00:00:00+00:00", url="https://z.example/b")]
+    stamp_provenance(gp, "gdelt", load_registry(fr), fr)
+    assert gp[0].permission_id == "gdelt" and gp[0].author_handle == ""
+    save_posts(gp, fr, "gdelt")
+    probs = publication_problems(fr, "A post that names nobody.")
+    assert len(probs) == 1 and "cite \"GDELT\"" in probs[0], probs
+    assert publication_problems(fr, "Data from GDELT.") == []
+    rows.loc[rows["source"] == "gdelt", "publication_rule"] = "cite GDELT; no quotes"
+    rows.to_csv(fr / "sources.csv", index=False)
+    probs = publication_problems(fr, "GDELT says: long headline with many words about the protest in the city.")
+    assert len(probs) == 1 and "no quotes" in probs[0], probs
+    rows.loc[rows["source"] == "gdelt", "publication_rule"] = "no publication"
+    rows.to_csv(fr / "sources.csv", index=False)
+    assert "no publication" in publication_problems(fr, "")[0]
+    # a rule outlives its approval: it still governs the items the row let in
+    rows.loc[rows["source"] == "gdelt", "decision"] = "reject"
+    rows.to_csv(fr / "sources.csv", index=False)
+    assert not approval(load_registry(fr), "gdelt")[0] and "no publication" in publication_problems(fr, "")[0]
+    rows.loc[rows["source"] == "gdelt", ["decision", "publication_rule"]] = ["approve", ""]
+    rows.loc[rows["source"] == "fulltext:x.example", ["allowed_fields", "publication_rule"]] = ["", "counts only"]
+    rows.to_csv(fr / "sources.csv", index=False)
+    # an article whose text came through a fulltext: row is governed by that row too
+    ft = pd.DataFrame({"url": ["https://x.example/a", "https://x.example/b"], "platform": ["news", "news"],
+                       "permission_id": ["gdelt", "gdelt"], "fulltext_status": ["fetched", "metadata-only"]})
+    assert rule_keys(ft).tolist() == [("gdelt", "fulltext:x.example"), ("gdelt",)]
+    assert unlisted_mask(ft, fr).tolist() == [True, False]
+    # a post whose url allowed_fields dropped keeps its policy domain
+    rp = [Post(platform="reddit", post_id="r1", text="a reddit post", created_at="2026-01-02T00:00:00+00:00",
+               url="https://www.reddit.com/r/a/comments/1/x/", author_handle="someone")]
+    stamp_provenance(rp, "reddit", {}, fr)
+    assert rp[0].publisher == "reddit.com"
+    limit_fields(rp[0], {"text", "date"})
+    rdf = pd.DataFrame([{"url": rp[0].url, "platform": "reddit", "publisher": rp[0].publisher, "author_handle": rp[0].author_handle}])
+    assert rdf["url"].iloc[0] == "" and hold_reasons(rdf).tolist() == ["terms"], hold_reasons(rdf).tolist()
+    old_rd = pd.DataFrame({"url": [""], "platform": ["reddit"], "publisher": ["reddit"], "author_handle": [""]})
+    assert hold_reasons(old_rd).tolist() == ["terms"], "older folders fall back on the platform's domain"
     hh = [{"headline": "FT story", "links": [{"title": "FT story", "url": "https://www.ft.com/x"},
                                               {"title": "Same story elsewhere", "url": "https://x.example/y"}]},
           {"headline": "Only FT", "links": [{"title": "Only FT", "url": "https://www.ft.com/z"}]}]
@@ -7691,7 +7977,8 @@ def _selftest_policy(tmp: Path):
     assert approval(reg, "gdelt")[0] and not approval(reg, "bluesky")[0] and "approval_ref" in approval(reg, "reddit")[1]
     assert not approval(reg, "site:bbc.com")[0] and "headlines only" in approval(reg, "fulltext:ghanaweb.com")[1]
     assert approval(reg, "site:citinewsroom.com")[0] and "init" in approval(None, "gdelt")[1]
-    assert approval(reg, "site:feeds.citinewsroom.com")[0] and not approval(reg, "site:newsroom.com")[0]
+    assert not approval(reg, "site:feeds.citinewsroom.com")[0] and not approval(reg, "site:newsroom.com")[0]
+    assert "doesn't cover its subdomains" in approval(reg, "site:feeds.citinewsroom.com")[1]
     _approve_for_test(tmp / "reg2", ["reddit"], ref="R4R-123")
     assert approval(load_registry(tmp / "reg2"), "reddit")[0]
     assert news_candidates(None, None) == [] and news_candidates(None, ["example.org"])[0][0] == "example.org"
@@ -7971,8 +8258,8 @@ def _selftest_optouts(tmp: Path):
 
 
 def _selftest_review_fixes(tmp: Path):
-    """The fixes from the 2.5.0 compliance review: size limits, raw pages, RSL licences on every route, rejected
-    subdomains, rate_limits, crawl-delay logging, purge --expired, the recheck age, YouTube units and the
+    """The fixes from the 2.5.0 compliance review: size limits, raw pages, RSL licences on every route, exact-host
+    approvals, rate_limits, crawl-delay logging, purge --expired, the recheck age, YouTube units and the
     conditions policy-audit lists."""
     global HTTP, MAX_RESPONSE_BYTES
     saved, saved_max, saved_usage = HTTP, MAX_RESPONSE_BYTES, os.environ.get(USAGE_ENV)
@@ -8021,21 +8308,26 @@ def _selftest_review_fixes(tmp: Path):
             raise AssertionError("a licensed site's TDM reservation was ignored")
         except Blocked as e:
             assert e.kind == "tdm", e.kind
-        # a parent row covers subdomains, and a rejected subdomain row keeps that subdomain out
+        # a row covers its exact host only: a subdomain needs its own approved row
         reg = {"site:par.example": {"decision": "approve", "reviewer": "t", "date_checked": str(date.today()),
                                     "terms_url": "https://par.example/terms"},
-               "site:shop.par.example": {"decision": "reject"}}
-        assert rejected_domains(reg, "site") == ["shop.par.example"] and rejected_domains(reg, "fulltext") == []
-        HTTP = Http(transport=FakeWeb({"https://news.par.example/": (200, {}, "ok"), "https://shop.par.example/": (200, {}, "no")}),
-                    min_interval=0)
-        HTTP.bind(tmp, "feeds", allowed=["par.example"])
-        HTTP.rejected = rejected_domains(reg, "site")
-        assert HTTP.get_text("https://news.par.example/feed") == "ok"
+               "site:news.par.example": {"decision": "approve", "reviewer": "t", "date_checked": str(date.today()),
+                                         "terms_url": "https://par.example/terms"}}
+        assert approval(reg, "site:par.example")[0] and approval(reg, "site:news.par.example")[0]
+        ok_, why_ = approval(reg, "site:shop.par.example")
+        assert not ok_ and "doesn't cover its subdomains" in why_, why_
+        assert permission_key(reg, "site", "www.par.example") == "site:par.example"
+        assert permission_key(reg, "site", "shop.par.example") == ""
+        assert _hosts_approved(reg, ["par.example", "news.par.example", "shop.par.example"])[0] == ["par.example", "news.par.example"]
+        HTTP = Http(transport=FakeWeb({"https://news.par.example/": (200, {}, "ok"), "https://shop.par.example/": (200, {}, "no"),
+                                       "https://www.par.example/": (200, {}, "home")}), min_interval=0)
+        HTTP.bind(tmp, "feeds", allowed=["par.example", "news.par.example"])
+        assert HTTP.get_text("https://news.par.example/feed") == "ok" and HTTP.get_text("https://www.par.example/") == "home"
         try:
             HTTP.get_text("https://shop.par.example/feed")
-            raise AssertionError("a rejected subdomain was read")
+            raise AssertionError("a subdomain without its own row was read")
         except Blocked as e:
-            assert e.kind == "unapproved"
+            assert e.kind == "unapproved" and "its own row" in str(e)
         # rate_limits notes set the pace
         assert rate_interval("1 request every 10 seconds") == 10 and rate_interval("6 per minute") == 10
         assert rate_interval("100 requests per hour") == 36 and rate_interval("be polite") is None
@@ -8105,7 +8397,7 @@ def _selftest_review_fixes(tmp: Path):
         rows.to_csv(pa / "sources.csv", index=False)
         main(["policy-audit", "--data", str(pa)])
         au = (pa / "policy_audit.md").read_text()
-        assert "## Conditions to follow by hand" in au and "gdelt, publication rule: cite GDELT" in au, au
+        assert "## Field and publication conditions" in au and "gdelt, publication rule: cite GDELT" in au, au
     finally:
         MAX_RESPONSE_BYTES = saved_max
         HTTP = saved
@@ -8549,11 +8841,11 @@ def _selftest_section_f(tmp: Path) -> None:
     regd["site:paper.example"]["retention_rule"] = "delete after 7 days"
     old = (datetime.now(timezone.utc) - timedelta(days=8)).isoformat()
     sp = [Post("bluesky", "b1", "a post", "2026-03-01T00:00:00+00:00", author_handle="jane.bsky.social", author_name="Jane Doe"),
-          Post("news", "n1", "a headline", "2026-03-01T00:00:00+00:00", url="https://news.paper.example/a", collected_at=old)]
+          Post("news", "n1", "a headline", "2026-03-01T00:00:00+00:00", url="https://www.paper.example/a", collected_at=old)]
     stamp_provenance(sp[:1], "bluesky", regd, d, keep_names=True)
     stamp_provenance(sp[1:], "news", regd, d)
     assert sp[0].author_name == "" and sp[0].permission_id == "bluesky" and sp[0].route == "official API"
-    assert sp[1].permission_id == "site:paper.example" and sp[1].publisher == "news.paper.example" and sp[1].route.startswith("publisher")
+    assert sp[1].permission_id == "site:paper.example" and sp[1].publisher == "paper.example" and sp[1].route.startswith("publisher")
     ids = pd.read_parquet(d / IDENTITY_FILE)
     assert ids["author_name"].tolist() == ["Jane Doe"]
     save_posts(sp, d, "prov")
@@ -8990,6 +9282,9 @@ def main(argv=None):
             an.add_argument("--lexical-only", action="store_true", help="counts, networks, NMF topics and keyness only, no models")
             an.add_argument("--skip-stance", action="store_true")
             an.add_argument("--skip-topics", action="store_true")
+            an.add_argument("--include-unknown-ai", action="store_true",
+                            help="also score news and blog items from outlets whose terms nobody has checked for AI use "
+                                 "(left out of the models by default)")
         an.set_defaults(fn=fn)
 
     d = sub.add_parser("digest", help="write the reading packet")
