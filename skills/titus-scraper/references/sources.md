@@ -29,6 +29,15 @@ On 11 December 2026 the terms of 81 outlets and services were read, and a second
 
 Items from outlets with `ai_use=forbidden` stay in the counts and out of the reading packet, the only file of collected text the AI assistant reads.
 
+The social APIs have rows too, read on 12 December 2026, with the verdict `api`:
+
+- `reddit.com` (Reddit Data API): `ai_use=forbidden`. The Data API Terms forbid training a machine learning or AI model on User Content without its rightsholders' permission. Reddit posts stay in the counts and out of the reading packet and the models.
+- `content.guardianapis.com` (Guardian Content API): `ai_use=forbidden`. Clause 6(g) forbids any machine learning or AI use of its content. `theguardian.com` reads `ai_use=forbidden` too, so Guardian items stay out of the reading packet and the models.
+- `bsky.social` and `bsky.app` (Bluesky): `ai_use=allowed`. Bluesky's terms and developer guidelines say nothing about AI.
+- `googleapis.com` (YouTube Data API): `ai_use=allowed`. The developer policies say nothing about AI, and the `youtube` and `youtube-metrics` approvals handle their limits on aggregation and new metrics.
+
+The register check (`load_policy`) refuses a row that doesn't have exactly 10 columns, the usual sign of a comma in an unquoted field.
+
 ### What robots.txt says about AI use
 
 Besides what a crawler may fetch, a robots.txt file can say how the content may be used. The script reads these signals (`robots_signals`):
@@ -86,7 +95,8 @@ Each row has its reason and the date its terms were read. Change one only after 
 - **Retention.** A `retention_rule` that names a period (`delete after 30 days`, `24 hours`, `6 months`) is enforced. Each item records its `expires_at`, the shortest of the study's retention, the source's rule, YouTube's 30 days and the Guardian's 24 hours, and every command that loads the posts deletes the expired ones first. A folder nobody opens is not purged, so run `purge --data <folder> --expired` once a day from a scheduled job (cron, Task Scheduler) for each run folder you keep.
 - **Unreviewed outlets.** A `site:`, `fulltext:` or video row for an outlet the terms register marks `unreviewed`, or doesn't list, is approved only when its `terms_url` holds the https address of the terms page you read.
 - **Pace.** A `rate_limits` note that names a pace (`1 request every 10 seconds`, `6 per minute`, `100 per hour`) is enforced: requests to that site, or to that source's API hosts, are spaced at least that far apart. A Crawl-delay in robots.txt is enforced too, logged in `requests.jsonl`, and listed in `access_report.md`. A delay over 60 seconds also prints a warning.
-- **Notes the script can't check.** `allowed_fields` and `publication_rule` are conditions for you to follow by hand. `policy-audit` lists them for each approved row. Keep to them when you write the report.
+- **Fields.** `allowed_fields` limits what `collect` keeps from a source. Use words from: text, summary, headline, url, date, author, display name, metrics, media, thread. A blank cell means no limit. Without `text`, the text is cut to its first 1,000 characters (`summary`) or its first line (`headline`), or emptied. Fields not named are emptied, and the date is always kept. A `fulltext:` or video row needs `text`. A word the script doesn't know makes the approval fail, so a condition is never written down and then ignored.
+- **Publication.** `publication_rule` takes clauses separated by `;`: `cite NAME` (the blog post must name NAME), `no quotes` (the post may not copy 8 or more words in a row from the source's items), `counts only` (no quotes, and the source's items stay out of the reading packet and the report's source lists) and `no publication` (`report` and `export` refuse while the data holds its items). A blank cell means no rule. Any other clause makes the approval fail. `report` and `export` stop when the blog post breaks a rule, and `policy-audit` lists the rules for each approved row.
 - **Subdomains.** A row covers its domain and every subdomain: `site:example.com` approves `news.example.com` as well. Give a subdomain its own row with `decision=reject` to keep it out.
 - **Licences named in robots.txt.** When a site's robots.txt names a licence for its content (RSL `License:`), no request goes to it until its approved `site:` or `fulltext:` row names that licence in `approval_ref`. This covers feeds, sitemaps and article pages.
 - **Response size.** A response over 50 MB, or a compressed sitemap that unpacks to more than 200 MB, is dropped and not kept. `fetch-text` reads HTML pages only, and saves a page with `--keep-raw` only after it passes every check.

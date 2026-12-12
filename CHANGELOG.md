@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- The three Meta API rows of the terms register (graph.threads.com, graph.threads.net and graph.facebook.com) had an unquoted comma in their clause, so each row had 11 columns. Their clause is quoted now, and the register check refuses any row that doesn't have exactly 10 columns.
+- The terms register has dated rows for the social APIs, read on 12 December 2026: `reddit.com` (Reddit Data API, `ai_use=forbidden`), `content.guardianapis.com` (Guardian Content API, `ai_use=forbidden`), `bsky.social` and `bsky.app` (Bluesky, `ai_use=allowed`) and `googleapis.com` (YouTube Data API, `ai_use=allowed`). `theguardian.com` now reads `ai_use=forbidden`. Reddit and Guardian items stay in the counts and out of the reading packet and the models.
+- The models skip items whose outlet's AI use is unknown, as the reading packet already did. `analyze --include-unknown-ai` scores them. With the built-in outlets, 30 news sites now go through the models instead of 61.
+- `allowed_fields` and `publication_rule` in `sources.csv` are enforced. `collect` empties or shortens the fields a source doesn't allow. `report` and `export` stop when the blog post leaves out a name to cite, quotes a source that allows no quotes, or the data holds items from a source that allows no publication. Items from a `counts only` source stay out of the reading packet and the report's source lists. A word or clause the script can't enforce makes the approval fail.
+
 ## 2.5.1 (11 December 2026)
 
 This release checks the terms and robots.txt of all but 6 of the outlets the script knows, blocks Threads and Instagram completely, and makes the hold on outlets whose AI use is unknown visible. 78 of the 165 built-in outlets now give headlines only, 20 are never contacted, and 20 reach the text Claude reads by default.
