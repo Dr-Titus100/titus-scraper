@@ -110,6 +110,8 @@ class TermsRegister(unittest.TestCase):
             self.assertNotIn(name, self.literal, f"{name} must come from references/policy/platforms.json, not a table in the script")
         src = (SKILL / "scripts" / "titus_scraper.py").read_text(encoding="utf-8")
         self.assertIn("_POLICY, SITE_RULES = load_policy()", src)
+        self.assertIn("PERMISSIONS = load_permissions()", src)
+        self.assertNotIn("PERMISSIONS", self.literal, "PERMISSIONS must come from references/policy/permissions.csv")
 
 
 if __name__ == "__main__":
