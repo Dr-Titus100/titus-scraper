@@ -1,19 +1,23 @@
 # Changelog
 
-## Unreleased
+## 2.7.0 (13 December 2026)
 
-- Each `sources.csv` approval now needs a `basis`: `operator` (your own reading of the terms), `ethics`, `platform` or `licence`. Any basis but `operator` needs `approval_ref`, and restricted sources can't rest on `operator`. A row with no basis isn't approved, so an older run folder needs `init` run again to add the column, and a basis for each approved row. `init --approve` writes `operator` for the ready-made approvals.
-- A new `purpose` column limits an approval to some steps, such as `count, stats, publish`. Items whose row's purpose leaves out a step skip it. Blank or `all` covers every step.
-- `policy-audit` shows each row's basis and purpose.
-- The parity test is gone. It checked that the move into the permission table changed no answer.
-- The permission table now has seven steps: `count`, `stats`, `model`, `embed`, `llm`, `transcribe` and `publish`. Counts, statistics, transcription and the report's source list each check it before they run.
-- `analyze` labels every item with its permission reasons (the `permission_reasons` column of `posts_analyzed.parquet`). Each later step follows the label or the policy as it is now, whichever is stricter.
-- `videos` and `transcribe` leave out videos posted by outlets whose terms or robots.txt forbid AI use, or whose AI use is unknown. Before, only the video host's approval was checked.
-- `transcribe` stops when a policy file can't be read.
+This release decides, step by step, what the tool may do with each item it collects. A permission table, `references/policy/permissions.csv`, says what counting, statistics, the local models, the embeddings, Claude, transcription and the source list may each do with an item, by the reasons the item has. `analyze` labels every item, and every step checks the label before it runs. Each approval in `sources.csv` now says what it rests on (`basis`) and which steps it covers (`purpose`). What the models and Claude see is unchanged, apart from transcription, which now leaves out videos from outlets whose terms or robots.txt forbid AI use, or whose AI use is unknown.
+
+Before you upgrade: approvals in a run folder made with an older version stop counting until each approved row has a `basis`. Run `init` on the folder to add the `basis` and `purpose` columns (every decision is kept), then fill in `basis`. `policy-audit` lists each row that needs one.
+
 - A permission table, `references/policy/permissions.csv`, now says what each step may do with an item: the local models, the embeddings behind the topic model, and what Claude reads. Each reason an item can have (blocked, terms, robots, claude, unknown, mastodon, publication, youtube) gets allow, deny or review in each column. The checks behind `analyze` and `digest` read the table, and an item can now carry several reasons. The table matches what the script did before, and a parity test checks the answers for every site and platform against 2.6.0.
 - The embeddings behind BERTopic have their own check (`embed`), separate from the other models.
 - `analyze` and `digest` stop when a policy file can't be read, as collecting already did.
 - `policy-audit` lists what the permission table denies or sends for review.
+- The permission table now has seven steps: `count`, `stats`, `model`, `embed`, `llm`, `transcribe` and `publish`. Counts, statistics, transcription and the report's source list each check it before they run.
+- `analyze` labels every item with its permission reasons (the `permission_reasons` column of `posts_analyzed.parquet`). Each later step follows the label or the policy as it is now, whichever is stricter.
+- `videos` and `transcribe` leave out videos posted by outlets whose terms or robots.txt forbid AI use, or whose AI use is unknown. Before, only the video host's approval was checked.
+- `transcribe` stops when a policy file can't be read.
+- Each `sources.csv` approval now needs a `basis`: `operator` (your own reading of the terms), `ethics`, `platform` or `licence`. Any basis but `operator` needs `approval_ref`, and restricted sources can't rest on `operator`. A row with no basis isn't approved, so an older run folder needs `init` run again to add the column, and a basis for each approved row. `init --approve` writes `operator` for the ready-made approvals.
+- A new `purpose` column limits an approval to some steps, such as `count, stats, publish`. Items whose row's purpose leaves out a step skip it. Blank or `all` covers every step.
+- `policy-audit` shows each row's basis and purpose.
+- The parity test is gone. It checked that the move into the permission table changed no answer.
 
 ## 2.6.0 (13 December 2026)
 
