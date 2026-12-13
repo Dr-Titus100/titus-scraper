@@ -372,7 +372,8 @@ def load_policy(path: Path | None = None) -> tuple[dict, dict]:
 #   block      no request at all, not even robots.txt
 #   headlines  titles and short summaries from feeds and sitemaps only: never the article page, never full feed text
 #   api        the official API host of a blocked site. It stays open under the API's own terms
-# If the file is missing or a row is wrong, every request is refused until it is fixed (POLICY_ERROR).
+# If the file is missing or a row is wrong, or the platform rules (platforms.json) are, every request is
+# refused and nothing is approved until it is fixed (POLICY_ERROR).
 # Never relax a row without reading the site's current terms, and record the date you read them.
 POLICY_ERROR = ""
 try:
@@ -380,6 +381,82 @@ try:
 except (OSError, ValueError) as _e:
     _POLICY, SITE_RULES = {}, {}
     POLICY_ERROR = f"the outlet register {POLICY_FILE.name} can't be used ({_e}). Fix it before collecting"
+
+PLATFORMS_FILE = POLICY_DIR / "platforms.json"
+PLATFORM_SECTIONS = ("restricted", "preset_approvals", "api_hosts", "closed", "platform_domains", "sources", "outlet_feeds")
+_HOST_RE = re.compile(r"[a-z0-9-]+(\.[a-z0-9-]+)+")
+
+
+def load_platforms(path: Path | None = None) -> dict:
+    """Reads the platform rules, references/policy/platforms.json, and checks them against their schema:
+      restricted        {source: why it needs approval_ref}
+      preset_approvals  {source: the conditions init --approve writes}
+      api_hosts         {source: [the hosts it may contact]}
+      closed            {platform: why it can't be collected}
+      platform_domains  {platform: its outlet register domain}
+      sources           {source: {"docs", "terms", "notes"}}. "{restricted}" in notes stands for the source's
+                        restricted text, so it is written once
+      outlet_feeds      {outlet: its feed's https address}
+    Every restricted, preset and api_hosts source must also be in sources, and no closed platform may be.
+    Each section keeps its order. Returns the sections, with notes filled in. Raises ValueError naming the
+    first problem."""
+    path = Path(path or PLATFORMS_FILE)
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        raise ValueError(f"it isn't valid JSON (line {e.lineno}: {e.msg})") from None
+    if not isinstance(doc, dict):
+        raise ValueError("it must hold one JSON object")
+    extra = sorted(set(doc) - set(PLATFORM_SECTIONS) - {"about"})
+    missing = [s for s in PLATFORM_SECTIONS if s not in doc]
+    if extra or missing:
+        raise ValueError(f"unknown sections {extra}" if extra else f"missing sections {missing}")
+
+    def text_map(name):
+        sec = doc[name]
+        if not isinstance(sec, dict) or not all(isinstance(k, str) and isinstance(v, str) and v.strip() for k, v in sec.items()):
+            raise ValueError(f"{name}: each entry must be a name and a non-empty text")
+        return dict(sec)
+    out = {n: text_map(n) for n in ("restricted", "preset_approvals", "closed", "platform_domains", "outlet_feeds")}
+    for k, v in out["platform_domains"].items():
+        if not _HOST_RE.fullmatch(v):
+            raise ValueError(f"platform_domains: {k} must name a lower-case domain, not {v!r}")
+    for k, v in out["outlet_feeds"].items():
+        if not v.startswith("https://"):
+            raise ValueError(f"outlet_feeds: {k} must be an https address")
+    hosts = doc["api_hosts"]
+    if not isinstance(hosts, dict):
+        raise ValueError("api_hosts must map each source to a list of hosts")
+    for k, v in hosts.items():
+        if not isinstance(v, list) or not v or not all(isinstance(h, str) and _HOST_RE.fullmatch(h) for h in v):
+            raise ValueError(f"api_hosts: {k} must list lower-case hosts such as api.example.org")
+    out["api_hosts"] = {k: list(v) for k, v in hosts.items()}
+    srcs = doc["sources"]
+    if not isinstance(srcs, dict):
+        raise ValueError("sources must map each source to its docs, terms and notes")
+    out["sources"] = {}
+    for k, v in srcs.items():
+        if not isinstance(v, dict) or sorted(v) != ["docs", "notes", "terms"] or not all(isinstance(x, str) and x.strip() for x in v.values()):
+            raise ValueError(f"sources: {k} needs docs, terms and notes, each a non-empty text, and nothing else")
+        if "{restricted}" in v["notes"] and k not in out["restricted"]:
+            raise ValueError(f"sources: {k} uses {{restricted}} in its notes but isn't restricted")
+        out["sources"][k] = {**v, "notes": v["notes"].replace("{restricted}", out["restricted"].get(k, ""))}
+    for sec in ("restricted", "preset_approvals", "api_hosts"):
+        lost = [k for k in out[sec] if k not in out["sources"]]
+        if lost:
+            raise ValueError(f"{sec}: {', '.join(lost)} must also be listed under sources")
+    both = [k for k in out["closed"] if k in out["sources"]]
+    if both:
+        raise ValueError(f"closed: {', '.join(both)} can't also be a source")
+    return out
+
+
+try:
+    _PLATFORMS = load_platforms()
+except (OSError, ValueError) as _e:
+    _PLATFORMS = {s: {} for s in PLATFORM_SECTIONS}
+    POLICY_ERROR = ((POLICY_ERROR + ". Also, ") if POLICY_ERROR else "") + \
+        f"the platform rules {PLATFORMS_FILE.name} can't be used ({_e}). Fix them before collecting"
 SUMMARY_WORDS = 50          # most words kept from a feed item of a headlines-only site
 ROBOTS_SOURCES = {"feeds", "sitemaps", "news", "blogs", "fetch-text", "transcribe", "policy-refresh"}   # sources that read websites, not APIs
 NO_RAW_SOURCES = {"mastodon"}     # never keep raw bodies: a page can hold posts by authors who opted out
@@ -1441,9 +1518,7 @@ def parse_feed(raw: bytes, feed_url: str, label: str) -> list[Post]:
 
 # Feeds that outlets publish. Feed addresses change; when one fails, find the outlet's current feed on its site.
 # The BBC, Guardian, NYT and Al Jazeera feeds were removed: SITE_RULES blocks those sites.
-OUTLET_FEEDS = {
-    "npr": "https://feeds.npr.org/1001/rss.xml",
-}
+OUTLET_FEEDS = _PLATFORMS["outlet_feeds"]
 
 class Feeds(Collector):
     """RSS and Atom feeds that sites publish for machines to read: personal blogs, Substack, WordPress, Ghost,
@@ -2725,45 +2800,14 @@ COLLECTORS = {"bluesky": Bluesky, "mastodon": Mastodon, "youtube": YouTube, "red
 # What collect tries when --platforms is not given. Each source still needs an approved row in sources.csv,
 # news needs --country or --site, and sources without a key are skipped and reported.
 DEFAULT_PLATFORMS = "news,blogs,gdelt,mastodon,bluesky"
+# The platform tables below come from references/policy/platforms.json (load_platforms).
 # Sources that need more than an ordinary approval: approval_ref in sources.csv must name the approval or
 # licence. None of them is in DEFAULT_PLATFORMS.
-RESTRICTED = {
-    "reddit": "Reddit's Responsible Builder Policy says research use needs approval through Reddit for Researchers. "
-              "Put that approval's reference in approval_ref.",
-    "youtube": "The YouTube API Services terms limit how long API data is stored, so the skill deletes YouTube items "
-               "30 days after collection. Put the name of whoever approved this use (an ethics board or a supervisor) in approval_ref. "
-               "The sentiment, emotion, stance, topic and entity models skip YouTube items unless youtube-metrics is approved too.",
-    "youtube-metrics": "The YouTube Developer Policies (section III.E, item 8) forbid using API data to create new or derived "
-                       "data or metrics, and section L allows more only for audited developers whose request YouTube has "
-                       "approved. Approve this row only with that approval from YouTube, and put its reference in approval_ref. "
-                       "Without it, the sentiment, emotion, stance, topic and entity models skip YouTube items. They still count.",
-    "guardian": "The Guardian Open Platform terms (clause 6(g)) forbid text and data mining, and say to delete or re-request "
-                "the content at least every 24 hours, so the skill deletes Guardian items 24 hours after collection. Use it only "
-                "under a written licence from the Guardian that allows this study, named in approval_ref.",
-    "nytimes": "The NYT API terms (section 1(e)) forbid commercial use, using the content to develop software or train an AI "
-               "system, and giving cached data sets to anyone else. NYT items stay out of what Claude reads. Name whoever "
-               "approved this use (an ethics board or a supervisor) in approval_ref.",
-}
+RESTRICTED = _PLATFORMS["restricted"]
 # Ready-made approvals that init --approve can write, each with the conditions that come with it.
-PRESET_APPROVALS = {
-    "gdelt": "Preset approval: GDELT DOC 2.0 headlines, links and dates only (no article text), one request every 6 seconds.",
-    "mastodon": "Preset approval: public hashtag timelines and public accounts on the named servers, public posts only. "
-                "Honour each author's opt-out and deletion requests (purge --author). Posts stay out of the reading packet "
-                "unless digest --include-mastodon is passed.",
-    "bluesky": "Preset approval: public posts through the official API with your own app password. Remove deleted posts and "
-               "honour deletion requests (purge --author).",
-}
-API_HOSTS = {"bluesky": ["bsky.social"], "youtube": ["www.googleapis.com"], "reddit": ["www.reddit.com", "oauth.reddit.com"],
-             "gdelt": ["api.gdeltproject.org"],
-             "guardian": ["content.guardianapis.com"], "nytimes": ["api.nytimes.com"], "blogs": ["wordpress.com"]}
-CLOSED = {"x": "X's API search is paid, and the free tier does not cover research search.",
-          "linkedin": "LinkedIn restricts reading member posts to approved partners.",
-          "facebook": "Meta offers public-post access only through approved research programs.",
-          "tiktok": "TikTok's Research API is open only to approved researchers at eligible organisations.",
-          "threads": "Blocked by the repository owner's decision of 11 December 2026: no Threads content is collected, "
-                     "through the website or the official API.",
-          "instagram": "Blocked by the repository owner's decision of 11 December 2026: no Instagram content is collected, "
-                       "through the website or the official API."}
+PRESET_APPROVALS = _PLATFORMS["preset_approvals"]
+API_HOSTS = _PLATFORMS["api_hosts"]
+CLOSED = _PLATFORMS["closed"]
 
 # --------------------------------------------------------------------------- cleaning
 
@@ -3116,8 +3160,7 @@ def flow_edges(g, top=40) -> list[dict]:
 NEWS_PLATFORMS = {"news", "nytimes", "guardian", "gdelt"}
 SOCIAL_PLATFORMS = {"bluesky", "mastodon", "youtube", "reddit", "threads", "instagram"}
 # the outlet register domain of a platform, for an item that has no url left (allowed_fields)
-PLATFORM_DOMAINS = {"bluesky": "bsky.app", "reddit": "reddit.com", "youtube": "youtube.com", "threads": "threads.com",
-                    "instagram": "instagram.com", "guardian": "theguardian.com", "nytimes": "nytimes.com"}
+PLATFORM_DOMAINS = _PLATFORMS["platform_domains"]
 
 
 def is_news(df) -> pd.Series:
@@ -5618,33 +5661,7 @@ def iso(d: str) -> str:
     return datetime.fromisoformat(d).replace(tzinfo=timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-SOURCE_REGISTRY = {
-    "bluesky": {"docs": "https://docs.bsky.app/", "terms": "https://bsky.social/about/support/tos",
-                "notes": "searchPosts ranking and indexing affect coverage. Needs an app password."},
-    "mastodon": {"docs": "https://docs.joinmastodon.org/client/public/", "terms": "each server's /about page",
-                 "notes": "No single database. Each server sees what its users follow. Some servers require login for hashtag timelines."},
-    "youtube": {"docs": "https://developers.google.com/youtube/v3", "terms": "https://developers.google.com/youtube/terms/developer-policies",
-                "notes": "Restricted. Quota-limited search. Items are deleted 30 days after collection. " + RESTRICTED["youtube"]},
-    "youtube-metrics": {"docs": "https://developers.google.com/youtube/terms/derived-metrics-policy",
-                        "terms": "https://developers.google.com/youtube/terms/developer-policies",
-                        "notes": "Restricted. " + RESTRICTED["youtube-metrics"]},
-    "reddit": {"docs": "https://www.reddit.com/dev/api/", "terms": "https://redditinc.com/policies/data-api-terms",
-               "notes": "Restricted. " + RESTRICTED["reddit"]},
-    "gdelt": {"docs": "https://blog.gdeltproject.org/gdelt-doc-2-0-api-debuts/", "terms": "https://www.gdeltproject.org/about.html#termsofuse",
-              "notes": "About the last 3 months. Headlines and URLs only. Coverage varies by country and outlet."},
-    "guardian": {"docs": "https://open-platform.theguardian.com/documentation/", "terms": "https://www.theguardian.com/open-platform/terms-and-conditions",
-                 "notes": "Restricted. " + RESTRICTED["guardian"]},
-    "nytimes": {"docs": "https://developer.nytimes.com/apis", "terms": "https://developer.nytimes.com/terms",
-                "notes": "Metadata only (headline, abstract, lead paragraph). Its pages and feeds are blocked (SITE_RULES)."},
-    "news": {"docs": "each outlet's robots.txt, sitemaps and feeds", "terms": "each outlet's terms",
-             "notes": "Needs --country or --site, and a site:<domain> row approved for each outlet. robots.txt is not permission."},
-    "blogs": {"docs": "WordPress.com tag feeds", "terms": "https://wordpress.com/tos/",
-              "notes": "WordPress.com tag feeds. Medium is blocked: its Rules forbid automated access."},
-    "feeds": {"docs": "each site's feed", "terms": "each site's terms",
-              "notes": "Recent items only. Each feed's site needs a site:<domain> row approved."},
-    "sitemaps": {"docs": "https://www.sitemaps.org/protocol.html", "terms": "each site's terms and robots.txt",
-                 "notes": "Discovery of URLs and headlines. robots.txt is checked for every sitemap. robots.txt is not permission."},
-}
+SOURCE_REGISTRY = _PLATFORMS["sources"]
 REGISTRY_COLUMNS = ["source", "decision", "approval_ref", "reviewer", "date_checked", "expires", "terms_url", "robots_url",
                     "api_docs_url", "allowed_fields", "rate_limits", "retention_rule", "publication_rule", "notes",
                     "robots_checked", "robots_sha256", "terms_fetched", "terms_sha256"]
@@ -5666,7 +5683,9 @@ def approval(reg: dict | None, key: str) -> tuple[bool, str]:
     """Whether sources.csv approves this source ('gdelt', 'site:ghanaweb.com', 'fulltext:citinewsroom.com'), and
     why not. An approval needs decision=approve, date_checked and reviewer. Restricted sources also need
     approval_ref. A site that SITE_RULES blocks can't be approved, and a headlines-only site can't be
-    approved for full text."""
+    approved for full text. Nothing is approved while the policy files can't be read (POLICY_ERROR)."""
+    if POLICY_ERROR:
+        return False, POLICY_ERROR
     key = key.strip().lower()
     kind, _, dom = key.partition(":")
     if dom:
@@ -7697,6 +7716,37 @@ def _selftest_policy(tmp: Path):
         except ValueError as e:
             assert why in str(e), (why, str(e))
     assert ROBOTS_SIGNALS["3news.com"][2] and WORLD_NEWS[0][0] == "ghanaweb.com" and len(WORLD_NEWS) == len(NEWS_INFO)
+    # the platform rules: the real file loads, and each kind of mistake is refused with its reason
+    plat = load_platforms()
+    assert plat["restricted"] == RESTRICTED and list(plat["sources"]) == list(SOURCE_REGISTRY)
+    assert SOURCE_REGISTRY["reddit"]["notes"] == "Restricted. " + RESTRICTED["reddit"] and "{restricted}" not in str(SOURCE_REGISTRY)
+    raw = json.loads(PLATFORMS_FILE.read_text(encoding="utf-8"))
+    bad_p = tmp / "bad_platforms.json"
+    def broken(change):
+        doc = json.loads(json.dumps(raw))
+        change(doc)
+        return doc
+    cases = [(lambda d: d.update(extra={}), "unknown sections"),
+             (lambda d: d.pop("closed"), "missing sections"),
+             (lambda d: d["restricted"].update(newsource="needs a licence"), "must also be listed under sources"),
+             (lambda d: d["closed"].update(bluesky="closed"), "can't also be a source"),
+             (lambda d: d["sources"]["gdelt"].update(notes="see {restricted}"), "isn't restricted"),
+             (lambda d: d["api_hosts"].update(gdelt=["https://api.gdeltproject.org"]), "lower-case hosts"),
+             (lambda d: d["outlet_feeds"].update(npr="http://feeds.npr.org/x"), "https address"),
+             (lambda d: d["sources"]["news"].pop("terms"), "needs docs, terms and notes")]
+    for change, why in cases:
+        bad_p.write_text(json.dumps(broken(change)), encoding="utf-8")
+        try:
+            load_platforms(bad_p)
+            raise AssertionError(f"a bad platforms file was accepted ({why})")
+        except ValueError as e:
+            assert why in str(e), (why, str(e))
+    bad_p.write_text("{not json", encoding="utf-8")
+    try:
+        load_platforms(bad_p)
+        raise AssertionError("broken JSON was accepted")
+    except ValueError as e:
+        assert "valid JSON" in str(e)
     # allowed_fields and publication_rule are enforced
     assert parse_allowed_fields("headline, url, date")[0] == {"headline", "url", "date"}
     assert parse_allowed_fields("")[0] is None and "can't enforce" in parse_allowed_fields("headline, vibes")[1]

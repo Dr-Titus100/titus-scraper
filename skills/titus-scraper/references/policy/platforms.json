@@ -1,0 +1,121 @@
+{
+  "about": "The platform rules of titus-scraper, read by the script when it starts and checked against its schema (load_platforms). Each section keeps its own order, which the script uses when it lists sources. Edit with care: a change here changes what the tool may collect.",
+  "restricted": {
+    "reddit": "Reddit's Responsible Builder Policy says research use needs approval through Reddit for Researchers. Put that approval's reference in approval_ref.",
+    "youtube": "The YouTube API Services terms limit how long API data is stored, so the skill deletes YouTube items 30 days after collection. Put the name of whoever approved this use (an ethics board or a supervisor) in approval_ref. The sentiment, emotion, stance, topic and entity models skip YouTube items unless youtube-metrics is approved too.",
+    "youtube-metrics": "The YouTube Developer Policies (section III.E, item 8) forbid using API data to create new or derived data or metrics, and section L allows more only for audited developers whose request YouTube has approved. Approve this row only with that approval from YouTube, and put its reference in approval_ref. Without it, the sentiment, emotion, stance, topic and entity models skip YouTube items. They still count.",
+    "guardian": "The Guardian Open Platform terms (clause 6(g)) forbid text and data mining, and say to delete or re-request the content at least every 24 hours, so the skill deletes Guardian items 24 hours after collection. Use it only under a written licence from the Guardian that allows this study, named in approval_ref.",
+    "nytimes": "The NYT API terms (section 1(e)) forbid commercial use, using the content to develop software or train an AI system, and giving cached data sets to anyone else. NYT items stay out of what Claude reads. Name whoever approved this use (an ethics board or a supervisor) in approval_ref."
+  },
+  "preset_approvals": {
+    "gdelt": "Preset approval: GDELT DOC 2.0 headlines, links and dates only (no article text), one request every 6 seconds.",
+    "mastodon": "Preset approval: public hashtag timelines and public accounts on the named servers, public posts only. Honour each author's opt-out and deletion requests (purge --author). Posts stay out of the reading packet unless digest --include-mastodon is passed.",
+    "bluesky": "Preset approval: public posts through the official API with your own app password. Remove deleted posts and honour deletion requests (purge --author)."
+  },
+  "api_hosts": {
+    "bluesky": [
+      "bsky.social"
+    ],
+    "youtube": [
+      "www.googleapis.com"
+    ],
+    "reddit": [
+      "www.reddit.com",
+      "oauth.reddit.com"
+    ],
+    "gdelt": [
+      "api.gdeltproject.org"
+    ],
+    "guardian": [
+      "content.guardianapis.com"
+    ],
+    "nytimes": [
+      "api.nytimes.com"
+    ],
+    "blogs": [
+      "wordpress.com"
+    ]
+  },
+  "closed": {
+    "x": "X's API search is paid, and the free tier does not cover research search.",
+    "linkedin": "LinkedIn restricts reading member posts to approved partners.",
+    "facebook": "Meta offers public-post access only through approved research programs.",
+    "tiktok": "TikTok's Research API is open only to approved researchers at eligible organisations.",
+    "threads": "Blocked by the repository owner's decision of 11 December 2026: no Threads content is collected, through the website or the official API.",
+    "instagram": "Blocked by the repository owner's decision of 11 December 2026: no Instagram content is collected, through the website or the official API."
+  },
+  "platform_domains": {
+    "bluesky": "bsky.app",
+    "reddit": "reddit.com",
+    "youtube": "youtube.com",
+    "threads": "threads.com",
+    "instagram": "instagram.com",
+    "guardian": "theguardian.com",
+    "nytimes": "nytimes.com"
+  },
+  "sources": {
+    "bluesky": {
+      "docs": "https://docs.bsky.app/",
+      "terms": "https://bsky.social/about/support/tos",
+      "notes": "searchPosts ranking and indexing affect coverage. Needs an app password."
+    },
+    "mastodon": {
+      "docs": "https://docs.joinmastodon.org/client/public/",
+      "terms": "each server's /about page",
+      "notes": "No single database. Each server sees what its users follow. Some servers require login for hashtag timelines."
+    },
+    "youtube": {
+      "docs": "https://developers.google.com/youtube/v3",
+      "terms": "https://developers.google.com/youtube/terms/developer-policies",
+      "notes": "Restricted. Quota-limited search. Items are deleted 30 days after collection. {restricted}"
+    },
+    "youtube-metrics": {
+      "docs": "https://developers.google.com/youtube/terms/derived-metrics-policy",
+      "terms": "https://developers.google.com/youtube/terms/developer-policies",
+      "notes": "Restricted. {restricted}"
+    },
+    "reddit": {
+      "docs": "https://www.reddit.com/dev/api/",
+      "terms": "https://redditinc.com/policies/data-api-terms",
+      "notes": "Restricted. {restricted}"
+    },
+    "gdelt": {
+      "docs": "https://blog.gdeltproject.org/gdelt-doc-2-0-api-debuts/",
+      "terms": "https://www.gdeltproject.org/about.html#termsofuse",
+      "notes": "About the last 3 months. Headlines and URLs only. Coverage varies by country and outlet."
+    },
+    "guardian": {
+      "docs": "https://open-platform.theguardian.com/documentation/",
+      "terms": "https://www.theguardian.com/open-platform/terms-and-conditions",
+      "notes": "Restricted. {restricted}"
+    },
+    "nytimes": {
+      "docs": "https://developer.nytimes.com/apis",
+      "terms": "https://developer.nytimes.com/terms",
+      "notes": "Metadata only (headline, abstract, lead paragraph). Its pages and feeds are blocked (SITE_RULES)."
+    },
+    "news": {
+      "docs": "each outlet's robots.txt, sitemaps and feeds",
+      "terms": "each outlet's terms",
+      "notes": "Needs --country or --site, and a site:<domain> row approved for each outlet. robots.txt is not permission."
+    },
+    "blogs": {
+      "docs": "WordPress.com tag feeds",
+      "terms": "https://wordpress.com/tos/",
+      "notes": "WordPress.com tag feeds. Medium is blocked: its Rules forbid automated access."
+    },
+    "feeds": {
+      "docs": "each site's feed",
+      "terms": "each site's terms",
+      "notes": "Recent items only. Each feed's site needs a site:<domain> row approved."
+    },
+    "sitemaps": {
+      "docs": "https://www.sitemaps.org/protocol.html",
+      "terms": "each site's terms and robots.txt",
+      "notes": "Discovery of URLs and headlines. robots.txt is checked for every sitemap. robots.txt is not permission."
+    }
+  },
+  "outlet_feeds": {
+    "npr": "https://feeds.npr.org/1001/rss.xml"
+  }
+}

@@ -101,11 +101,13 @@ class TermsRegister(unittest.TestCase):
                 self.assertFalse(r["reason"].strip(), f"{r['domain']}: only blocked, headlines and api rows take a reason")
 
     def test_one_policy_store(self):
-        """The blocked list, the built-in outlets and the robots.txt notes live only in the register. A table
-        written into the script could drift from it."""
+        """The blocked list, the built-in outlets and the robots.txt notes live only in the register, and the
+        platform rules only in platforms.json. A table written into the script could drift from them."""
         self.assertNotIn("SITE_RULES", self.names, "SITE_RULES must come from load_policy(), not a table in the script")
         for name in ("WORLD_NEWS", "ROBOTS_SIGNALS"):
             self.assertNotIn(name, self.literal, f"{name} must be built from the outlet register, not written into the script")
+        for name in ("RESTRICTED", "PRESET_APPROVALS", "API_HOSTS", "CLOSED", "PLATFORM_DOMAINS", "SOURCE_REGISTRY", "OUTLET_FEEDS"):
+            self.assertNotIn(name, self.literal, f"{name} must come from references/policy/platforms.json, not a table in the script")
         src = (SKILL / "scripts" / "titus_scraper.py").read_text(encoding="utf-8")
         self.assertIn("_POLICY, SITE_RULES = load_policy()", src)
 

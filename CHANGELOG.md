@@ -3,6 +3,7 @@
 ## Unreleased
 
 - The outlet register moved to `references/policy/outlets.csv` (it was `references/terms_register.csv`) and now holds every fact about outlets and sites. Two tables came out of the script and into it: the built-in outlet list, as a `builtin_order` column, and what each site's robots.txt said about AI use, as the `robots_ai`, `robots_claude`, `robots_reference` and `robots_date` columns. The script checks the new columns when it starts, like the others. Nothing about what gets collected or held changed: a parity test checks every site's answers against those of 2.5.2.
+- The platform rules moved out of the script into `references/policy/platforms.json`: the restricted and closed platforms, the preset approvals, each source's API hosts, docs, terms page and notes, each platform's register domain, and the outlet feeds. The script checks the file against its schema when it starts. If it can't be read, every request is refused and nothing is approved. The parity test now covers these tables too, in their order.
 - The docs call it the outlet register. `test_terms_register.py` is now `test_policy_outlets.py`, and it also fails when a robots.txt read is more than a year old.
 
 ## 2.5.2 (12 December 2026)
