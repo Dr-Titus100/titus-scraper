@@ -457,6 +457,67 @@ except (OSError, ValueError) as _e:
     _PLATFORMS = {s: {} for s in PLATFORM_SECTIONS}
     POLICY_ERROR = ((POLICY_ERROR + ". Also, ") if POLICY_ERROR else "") + \
         f"the platform rules {PLATFORMS_FILE.name} can't be used ({_e}). Fix them before collecting"
+
+PERMISSIONS_FILE = POLICY_DIR / "permissions.csv"
+PERMISSION_STEPS = ("model", "embed", "llm")       # local models, embeddings, what Claude reads
+# The reasons the script can find on an item, in the order it reports them. An item can have several.
+PERMISSION_REASONS = ("blocked", "terms", "robots", "claude", "unknown", "mastodon", "publication", "youtube")
+# The switches that let a 'review' cell through, by reason and step. A review cell with no switch here
+# could never be let through, so load_permissions refuses it.
+PERMISSION_SWITCHES = {("unknown", "model"): "analyze --include-unknown-ai",
+                       ("unknown", "embed"): "analyze --include-unknown-ai",
+                       ("unknown", "llm"): "digest --include-unknown-ai",
+                       ("claude", "llm"): "digest --include-claude-blocked",
+                       ("mastodon", "llm"): "digest --include-mastodon"}
+
+
+def load_permissions(path: Path | None = None) -> dict:
+    """Reads the permission table, references/policy/permissions.csv: one row per reason an item can have
+    (PERMISSION_REASONS), one column per step (PERMISSION_STEPS), each cell allow, deny or review, and a
+    meaning column for people. review means the step leaves the item out unless the run passes the switch
+    in PERMISSION_SWITCHES. Every reason must have a row, and no other. Returns {reason: {step: value}} in
+    PERMISSION_REASONS order. Raises ValueError naming the first problem."""
+    path = Path(path or PERMISSIONS_FILE)
+    with open(path, encoding="utf-8", newline="") as f:
+        rows = list(csv.reader(f))
+    head = ["reason", *PERMISSION_STEPS, "meaning"]
+    if not rows or [c.strip() for c in rows[0]] != head:
+        raise ValueError(f"its first line must be {','.join(head)}")
+    out = {}
+    for n, row in enumerate(rows[1:], 2):
+        if not any(c.strip() for c in row):
+            continue
+        if len(row) != len(head):
+            raise ValueError(f"line {n}: it has {len(row)} columns, not {len(head)}. Put any value that holds a comma "
+                             "in double quotes")
+        reason = row[0].strip()
+        if reason not in PERMISSION_REASONS:
+            raise ValueError(f"line {n}: the script can't find the reason {reason!r} on an item. It knows "
+                             + ", ".join(PERMISSION_REASONS))
+        if reason in out:
+            raise ValueError(f"line {n}: {reason} has two rows")
+        cells = dict(zip(PERMISSION_STEPS, (c.strip() for c in row[1:-1])))
+        for step, v in cells.items():
+            if v not in ("allow", "deny", "review"):
+                raise ValueError(f"line {n} ({reason}): {step} must be allow, deny or review, not {v!r}")
+            if v == "review" and (reason, step) not in PERMISSION_SWITCHES:
+                raise ValueError(f"line {n} ({reason}): {step} can't be review, because no switch lets it through. "
+                                 "Use allow or deny")
+        if not row[-1].strip():
+            raise ValueError(f"line {n} ({reason}): say in the meaning column what the reason means")
+        out[reason] = cells
+    missing = [r for r in PERMISSION_REASONS if r not in out]
+    if missing:
+        raise ValueError(f"no row for {', '.join(missing)}")
+    return {r: out[r] for r in PERMISSION_REASONS}
+
+
+try:
+    PERMISSIONS = load_permissions()
+except (OSError, ValueError) as _e:
+    PERMISSIONS = {r: {s: "deny" for s in PERMISSION_STEPS} for r in PERMISSION_REASONS}     # fail closed
+    POLICY_ERROR = ((POLICY_ERROR + ". Also, ") if POLICY_ERROR else "") + \
+        f"the permission table {PERMISSIONS_FILE.name} can't be used ({_e}). Fix it before collecting or analysing"
 SUMMARY_WORDS = 50          # most words kept from a feed item of a headlines-only site
 ROBOTS_SOURCES = {"feeds", "sitemaps", "news", "blogs", "fetch-text", "transcribe", "policy-refresh"}   # sources that read websites, not APIs
 NO_RAW_SOURCES = {"mastodon"}     # never keep raw bodies: a page can hold posts by authors who opted out
@@ -2053,48 +2114,67 @@ def terms_entry(domain: str) -> dict | None:
     return terms_register()[hit] if hit else None
 
 
-HOLD_KINDS = ("blocked", "terms", "robots", "publication", "claude", "unknown", "mastodon")
+HOLD_KINDS = PERMISSION_REASONS
 HOLD_TEXT = {"blocked": "its source is on the blocked list", "terms": "its terms forbid AI use",
              "robots": "its robots.txt says no to AI use",
              "unknown": "nobody has recorded what its terms say about AI use (ai_use is unknown in the outlet register)",
              "claude": "its robots.txt blocks Claude by name", "mastodon": "Mastodon servers ask that posts not be used for AI",
-             "publication": "the publication_rule of its sources.csv row says counts only or no publication"}
+             "publication": "the publication_rule of its sources.csv row says counts only or no publication",
+             "youtube": "YouTube forbids new metrics from its data without its approval (youtube-metrics in sources.csv)"}
 
 
-def hold_reason(domain: str, platform: str = "", data=None, include=()) -> str:
-    """Why an item stays out of what Claude reads, as one of HOLD_KINDS, or '' when it may be read.
+def item_reasons(domain: str, platform: str = "", data=None) -> tuple:
+    """Every permission reason (PERMISSION_REASONS) that applies to an item from this domain on this platform.
+    The permission table says what each reason lets each step do.
+    - blocked: a post from a platform the skill no longer collects (Threads, Instagram), as in an older run folder
     - terms: the outlet register says ai_use=forbidden
     - robots: robots.txt says no to AI use (Content-Signal, Content-Usage, __usage_ai-training or an RSL licence)
-    - claude: robots.txt blocks a Claude user agent from the whole site. digest --include-claude-blocked reads them
+    - claude: robots.txt blocks a Claude user agent from the whole site
     - unknown: a news or blog item from a site whose outlet register row says ai_use=unknown, or that has no row.
-      Nobody has checked what its terms say about AI use. digest --include-unknown-ai reads them. Social posts
-      come through official APIs and are not held for this
-    - mastodon: every Mastodon post. Several servers say in robots.txt that posts are not for AI. digest
-      --include-mastodon reads them
-    - blocked: a post from a platform the skill no longer collects (Threads, Instagram), as in an older run folder
-    The first three always apply. include can hold 'unknown', 'claude' and 'mastodon'."""
-    if platform in CLOSED:
-        return "blocked"
+      Social posts come through official APIs and don't get this reason
+    - mastodon: every Mastodon post. Several servers say in robots.txt that posts are not for AI
+    publication and youtube depend on the run's sources.csv, so step_reasons adds them."""
+    out = ["blocked"] if platform in CLOSED else []
     domain = (domain or "").lower().removeprefix("www.")
-    if domain and (terms_entry(domain) or {}).get("ai_use") == "forbidden":
-        return "terms"
+    entry = terms_entry(domain) if domain else None
+    if domain and (entry or {}).get("ai_use") == "forbidden":
+        out.append("terms")
     sig = outlet_signals(domain, data) if domain else {}
     if sig.get("ai"):
-        return "robots"
-    if sig.get("claude") and "claude" not in include:
-        return "claude"
-    if (domain and platform not in SOCIAL_PLATFORMS and "unknown" not in include
-            and (terms_entry(domain) or {}).get("ai_use", "unknown") == "unknown"):
-        return "unknown"
-    if platform == "mastodon" and "mastodon" not in include:
-        return "mastodon"
+        out.append("robots")
+    if sig.get("claude"):
+        out.append("claude")
+    if domain and platform not in SOCIAL_PLATFORMS and (entry or {}).get("ai_use", "unknown") == "unknown":
+        out.append("unknown")
+    if platform == "mastodon":
+        out.append("mastodon")
+    return tuple(out)
+
+
+def first_block(reasons, step: str, include=()) -> str:
+    """The first of an item's reasons that keeps it out of a step, in PERMISSION_REASONS order, or '' when the
+    step may use it. A review cell keeps the item out unless include names the reason (the run's switch)."""
+    for r in PERMISSION_REASONS:
+        if r in reasons:
+            v = PERMISSIONS[r][step]
+            if v == "deny" or (v == "review" and r not in include):
+                return r
     return ""
 
 
-def hold_reasons(df: pd.DataFrame, data=None, include=()) -> pd.Series:
-    """hold_reason for each row ('' for the rows Claude may read)."""
+def hold_reason(domain: str, platform: str = "", data=None, include=()) -> str:
+    """Why an item stays out of what Claude reads (the llm column of the permission table), as one of
+    PERMISSION_REASONS, or '' when Claude may read it. include can hold 'unknown', 'claude' and 'mastodon',
+    from digest's switches."""
+    return first_block(item_reasons(domain, platform, data), "llm", include)
+
+
+def step_reasons(df: pd.DataFrame, data=None) -> pd.Series:
+    """The permission reasons of each row, as a tuple: those of item_reasons, plus publication when the
+    publication_rule of its sources.csv row says counts only or no publication, plus youtube for a YouTube item
+    while sources.csv doesn't approve youtube-metrics."""
     if not len(df):
-        return pd.Series("", index=df.index, dtype=object)
+        return pd.Series([], index=df.index, dtype=object)
     doms = df["url"].fillna("").astype(str).map(domain_of) if "url" in df else pd.Series("", index=df.index)
     if "publisher" in df:            # an item whose url allowed_fields dropped still names its outlet or server
         pubs = df["publisher"].fillna("").astype(str).str.lower().str.removeprefix("www.")
@@ -2104,11 +2184,22 @@ def hold_reasons(df: pd.DataFrame, data=None, include=()) -> pd.Series:
     if "author_handle" in df:
         doms = doms.where(doms != "", df["author_handle"].fillna("").astype(str).str.lower())
     plats = df["platform"].fillna("").astype(str) if "platform" in df else pd.Series("", index=df.index)
-    memo = {k: hold_reason(k[0], k[1], data, include) for k in set(zip(doms, plats))}
-    out = pd.Series([memo[k] for k in zip(doms, plats)], index=df.index, dtype=object)
+    memo = {k: item_reasons(k[0], k[1], data) for k in set(zip(doms, plats))}
     shut = unlisted_mask(df, data)
-    out[(out == "") & shut] = "publication"
-    return out
+    yt = (plats == "youtube") & (not ((plats == "youtube").any() and approval(load_registry(data) if data else None,
+                                                                              "youtube-metrics")[0]))
+    return pd.Series([memo[k] + (("publication",) if s else ()) + (("youtube",) if y else ())
+                      for k, s, y in zip(zip(doms, plats), shut, yt)], index=df.index, dtype=object)
+
+
+def step_block(df: pd.DataFrame, step: str, data=None, include=()) -> pd.Series:
+    """For each row, the reason that keeps it out of a step of the permission table, or ''."""
+    return pd.Series([first_block(r, step, include) for r in step_reasons(df, data)], index=df.index, dtype=object)
+
+
+def hold_reasons(df: pd.DataFrame, data=None, include=()) -> pd.Series:
+    """hold_reason for each row ('' for the rows Claude may read)."""
+    return step_block(df, "llm", data, include)
 
 
 def ai_barred_mask(df: pd.DataFrame, data=None, include=()) -> pd.Series:
@@ -2142,29 +2233,17 @@ MODEL_SKIP_TEXT = {"blocked": "their source is on the blocked list", "terms": "t
                    "robots": "their robots.txt says no to AI use",
                    "unknown": "nobody has recorded what their outlet's terms say about AI use (analyze --include-unknown-ai "
                               "scores them)",
+                   "claude": "their robots.txt blocks Claude by name", "mastodon": "they are Mastodon posts",
+                   "publication": "the publication_rule of their sources.csv row says counts only or no publication",
                    "youtube": "YouTube's developer policies forbid new metrics from its data without YouTube's approval "
                               "(approve youtube-metrics in sources.csv once YouTube has approved it)"}
 
 
-def model_skip(df: pd.DataFrame, data=None, include_unknown: bool = False) -> pd.Series:
-    """Why an item stays out of the sentiment, emotion, stance, topic and entity models, or '' when it goes in.
-    - terms: the outlet register says ai_use=forbidden
-    - robots: the site's robots.txt says no to AI use (Content-Signal, Content-Usage, __usage_ai-training or an
-      RSL licence), as recorded in ROBOTS_SIGNALS or by this run (robots_signals.json)
-    - unknown: a news or blog item whose outlet's ai_use is unknown or has no outlet register row, unless
-      include_unknown (analyze --include-unknown-ai)
-    - youtube: a YouTube item, unless sources.csv approves youtube-metrics
-    Skipped items still count everywhere else."""
-    why = pd.Series("", index=df.index, dtype=object)
-    if not len(df):
-        return why
-    held = hold_reasons(df, data, include=("claude", "mastodon") + (("unknown",) if include_unknown else ()))
-    kinds = ["blocked", "terms", "robots", "unknown"]
-    why[held.isin(kinds)] = held[held.isin(kinds)]
-    if "platform" in df and (df["platform"] == "youtube").any() and not approval(load_registry(data) if data else None,
-                                                                                 "youtube-metrics")[0]:
-        why[(why == "") & (df["platform"] == "youtube")] = "youtube"
-    return why
+def model_skip(df: pd.DataFrame, data=None, include_unknown: bool = False, step: str = "model") -> pd.Series:
+    """Why an item stays out of the sentiment, emotion, stance, topic and entity models (the model column of the
+    permission table, or embed for the embeddings BERTopic uses), or '' when it goes in. include_unknown is
+    analyze --include-unknown-ai. Skipped items still count everywhere else."""
+    return step_block(df, step, data, ("unknown",) if include_unknown else ())
 
 
 def readable_heads(heads: list, data=None, include=()) -> list:
@@ -6580,6 +6659,8 @@ def cmd_audit(a):
 
 
 def cmd_analyze(a):
+    if POLICY_ERROR:
+        raise SystemExit(f"analyze can't run: {POLICY_ERROR}.")
     q, df, steps, det, out = _clean_and_audit(a)
     if df.empty:
         raise SystemExit("No posts left after cleaning. Check the query, the window, audit.md and the manifest.")
@@ -6615,6 +6696,10 @@ def cmd_analyze(a):
     for k, n in meta["model_skipped"].items():
         meta["notes"].append(f"{n:,} items skipped the sentiment, emotion, stance, topic and entity models because "
                              f"{MODEL_SKIP_TEXT[k]}. They still count everywhere else.")
+    eskip = model_skip(mdf, a.data, getattr(a, "include_unknown_ai", False), step="embed")
+    edf = mdf[eskip == ""]               # BERTopic's sentence embeddings: the embed column of the permission table
+    for k, n in eskip[eskip != ""].value_counts().items():
+        meta["notes"].append(f"{int(n):,} items skipped the embeddings behind the topic model because {MODEL_SKIP_TEXT[k]}.")
     on = lambda res: res.set_axis(mdf.index)
     if not a.lexical_only and len(mdf):
         parts = [df]
@@ -6637,9 +6722,9 @@ def cmd_analyze(a):
                     ents.groupby(["entity", "type"]).size().sort_values(ascending=False).head(200).to_csv(out / "top_entities.csv")
             except OSError:
                 meta["notes"].append("spaCy model en_core_web_sm is not installed: python -m spacy download en_core_web_sm")
-        if not a.skip_topics and len(mdf) >= 200 and have("bertopic"):
-            tm, ids, over_time = topics(mdf)
-            df["topic"] = pd.Series(ids, index=mdf.index)
+        if not a.skip_topics and len(edf) >= 200 and have("bertopic"):
+            tm, ids, over_time = topics(edf)
+            df["topic"] = pd.Series(ids, index=edf.index)
             info = tm.get_topic_info()          # without Representative_Docs: whole posts belong in the reading packet only
             info.drop(columns=[c for c in info.columns if c.lower().startswith("representative_doc")]).to_csv(out / "topics.csv", index=False)
             over_time.to_csv(out / "topics_over_time.csv", index=False)
@@ -6694,6 +6779,8 @@ HELD_FILE = "held_out.json"       # how many items digest kept out of the readin
 def cmd_digest(a):
     """Writes outputs/reading_packet.md: the material to read before looking at any numbers. Items that
     hold_reason names stay out of it, and outputs/held_out.json counts them."""
+    if POLICY_ERROR:
+        raise SystemExit(f"digest can't run: {POLICY_ERROR}.")
     require_fresh_outputs(a.data)
     out = Path(a.data) / "outputs"
     df = pd.read_parquet(out / "posts_analyzed.parquet")
@@ -6961,6 +7048,9 @@ def policy_store_lines(today) -> list[str]:
             f"oldest robots.txt read {robots[0] if robots else '-'}. {old} reads are more than {REREAD_DAYS} days old.",
             f"- {PLATFORMS_FILE.relative_to(POLICY_DIR.parent.parent)}: {len(SOURCE_REGISTRY)} sources, {len(RESTRICTED)} "
             f"restricted, {len(CLOSED)} closed, {len(API_HOSTS)} with API hosts.",
+            f"- {PERMISSIONS_FILE.relative_to(POLICY_DIR.parent.parent)}: what each step may do with an item, by reason. "
+            + " ".join(f"{s}: " + ", ".join(f"{r} {PERMISSIONS[r][s]}" for r in PERMISSION_REASONS if PERMISSIONS[r][s] != "allow")
+                       + "." for s in PERMISSION_STEPS),
             "- policy-refresh proposes changes to the outlet register in the run folder. It never edits these files."]
 
 
@@ -7856,6 +7946,33 @@ def _selftest_policy(tmp: Path):
             raise AssertionError(f"a bad platforms file was accepted ({why})")
         except ValueError as e:
             assert why in str(e), (why, str(e))
+    # the permission table: the real one loads, a step reads it, and each kind of mistake is refused
+    assert PERMISSIONS["terms"] == {"model": "deny", "embed": "deny", "llm": "deny"} and PERMISSIONS["claude"]["llm"] == "review"
+    assert first_block(("claude", "mastodon"), "llm") == "claude" and first_block(("claude",), "llm", ("claude",)) == ""
+    assert first_block(("claude", "publication"), "llm", ("claude",)) == "publication" and first_block(("claude",), "model") == ""
+    good_perm = PERMISSIONS_FILE.read_text(encoding="utf-8")
+    bad_t = tmp / "bad_permissions.csv"
+    for text, why in ((good_perm.replace("reason,model", "reason,models", 1), "first line must be"),
+                      (good_perm.replace("\nterms,deny,deny,deny,", "\nterms,deny,deny,maybe,", 1), "allow, deny or review"),
+                      (good_perm.replace("\nterms,deny,deny,deny,", "\nterms,review,deny,deny,", 1), "no switch lets it through"),
+                      (good_perm.replace("\nyoutube,", "\nvideo,", 1), "can't find the reason"),
+                      ("\n".join(l for l in good_perm.split("\n") if not l.startswith("mastodon,")), "no row for mastodon"),
+                      (good_perm + "terms,deny,deny,deny,again\n", "has two rows"),
+                      (good_perm.replace("\nterms,deny,deny,deny,The", "\nterms,deny,deny,deny,,The", 1), "columns, not")):
+        bad_t.write_text(text, encoding="utf-8")
+        try:
+            load_permissions(bad_t)
+            raise AssertionError(f"a bad permission table was accepted ({why})")
+        except ValueError as e:
+            assert why in str(e), (why, str(e))
+    saved_perm = dict(PERMISSIONS)
+    PERMISSIONS["claude"] = {"model": "deny", "embed": "allow", "llm": "review"}       # the table decides, not the code
+    try:
+        kb2 = pd.DataFrame({"url": ["https://www.thehindu.com/a"], "platform": ["news"], "text": ["x"]})
+        assert model_skip(kb2).tolist() == ["claude"] and model_skip(kb2, step="embed").tolist() == [""]
+    finally:
+        PERMISSIONS.clear()
+        PERMISSIONS.update(saved_perm)
     bad_p.write_text("{not json", encoding="utf-8")
     try:
         load_platforms(bad_p)

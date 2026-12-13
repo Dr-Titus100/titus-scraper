@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- A permission table, `references/policy/permissions.csv`, now says what each step may do with an item: the local models, the embeddings behind the topic model, and what Claude reads. Each reason an item can have (blocked, terms, robots, claude, unknown, mastodon, publication, youtube) gets allow, deny or review in each column. The checks behind `analyze` and `digest` read the table, and an item can now carry several reasons. The table matches what the script did before, and a parity test checks the answers for every site and platform against 2.6.0.
+- The embeddings behind BERTopic have their own check (`embed`), separate from the other models.
+- `analyze` and `digest` stop when a policy file can't be read, as collecting already did.
+- `policy-audit` lists what the permission table denies or sends for review.
+
 ## 2.6.0 (13 December 2026)
 
 This release moves the tool's policy out of the script into two files in `references/policy/`: `outlets.csv` for outlets and sites, and `platforms.json` for sources and platforms. What gets collected and held is the same as in 2.5.2. If you kept a copy of `references/terms_register.csv` or edited it, move your changes into `references/policy/outlets.csv`.

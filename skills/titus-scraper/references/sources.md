@@ -74,6 +74,26 @@ Besides what a crawler may fetch, a robots.txt file can say how the content may 
 
 Every restricted, preset and `api_hosts` source must also be under `sources`, and no closed platform may be. A change to this file changes what the tool may collect, so read the platform's current terms first.
 
+## The permission table
+
+`references/policy/permissions.csv` says what each step may do with an item, by the reasons the item has. It has one row per reason and one column per step:
+
+- `model`: the local sentiment, emotion, stance, entity and topic models.
+- `embed`: the sentence embeddings behind the BERTopic topic model.
+- `llm`: what Claude reads, through the reading packet and the report's source lists.
+
+Each cell is `allow`, `deny` or `review`. `review` keeps the item out unless the run passes the switch for it:
+
+| Reason | review switch |
+|---|---|
+| `unknown` | `analyze --include-unknown-ai` (models and embeddings), `digest --include-unknown-ai` (Claude) |
+| `claude` | `digest --include-claude-blocked` (Claude only) |
+| `mastodon` | `digest --include-mastodon` (Claude only) |
+
+The reasons are found by the script, and an item can have several. They are `blocked`, `terms`, `robots`, `claude`, `unknown`, `mastodon`, `publication` and `youtube`. A step leaves an item out when any of its reasons says `deny`, or says `review` without the switch. The script reports the first such reason, in that order.
+
+Every item still counts in the figures. The table can't add a reason, and it can't use `review` where no switch exists: the script checks the table when it starts and refuses it. If it can't be read, every request is refused, and `analyze` and `digest` stop. A change to the table changes what the models and Claude see, so read the terms behind a reason before you relax its row.
+
 ## Restricted sources
 
 Restricted sources need one more column, `approval_ref`, and none of them is in the default list:
