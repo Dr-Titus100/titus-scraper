@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Each `sources.csv` approval now needs a `basis`: `operator` (your own reading of the terms), `ethics`, `platform` or `licence`. Any basis but `operator` needs `approval_ref`, and restricted sources can't rest on `operator`. A row with no basis isn't approved, so an older run folder needs `init` run again to add the column, and a basis for each approved row. `init --approve` writes `operator` for the ready-made approvals.
+- A new `purpose` column limits an approval to some steps, such as `count, stats, publish`. Items whose row's purpose leaves out a step skip it. Blank or `all` covers every step.
+- `policy-audit` shows each row's basis and purpose.
+- The parity test is gone. It checked that the move into the permission table changed no answer.
 - The permission table now has seven steps: `count`, `stats`, `model`, `embed`, `llm`, `transcribe` and `publish`. Counts, statistics, transcription and the report's source list each check it before they run.
 - `analyze` labels every item with its permission reasons (the `permission_reasons` column of `posts_analyzed.parquet`). Each later step follows the label or the policy as it is now, whichever is stricter.
 - `videos` and `transcribe` leave out videos posted by outlets whose terms or robots.txt forbid AI use, or whose AI use is unknown. Before, only the video host's approval was checked.

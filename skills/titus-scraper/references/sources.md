@@ -104,9 +104,24 @@ The reasons are found by the script, and an item can have several. They are `blo
 
 The table can't add a reason, and it can't use `review` where no switch exists: the script checks the table when it starts and refuses it. If it can't be read, every request is refused, and `analyze`, `digest` and `transcribe` stop. A change to the table changes what the models and Claude see, so read the terms behind a reason before you relax its row.
 
+## Basis and purpose
+
+Every approved row in `sources.csv` says what it rests on, in `basis`:
+
+| basis | What it means | approval_ref |
+|---|---|---|
+| `operator` | the reviewer's own reading of the source's terms | optional |
+| `ethics` | an ethics board's decision | required |
+| `platform` | the platform's written approval | required |
+| `licence` | a licence from the rightsholder | required |
+
+A row with a blank or unknown basis isn't approved. Restricted sources can't rest on `operator`.
+
+`purpose` names the steps the approval covers, from `count`, `stats`, `model`, `embed`, `llm`, `transcribe` and `publish`. Blank or `all` covers every step the permission table allows. An item skips a step when the purpose of a row that governs it (the row that let it in, and the `fulltext:` row when `fetch-text` filled in its text) leaves the step out. A purpose with a word the script doesn't know makes the approval fail, and covers no step for items already collected. `policy-audit` shows each row's basis and purpose.
+
 ## Restricted sources
 
-Restricted sources need one more column, `approval_ref`, and none of them is in the default list:
+Restricted sources need `approval_ref` and a basis other than `operator`, and none of them is in the default list:
 
 | Source | Why it is restricted | What goes in `approval_ref` |
 |---|---|---|

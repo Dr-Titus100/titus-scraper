@@ -2125,7 +2125,8 @@ HOLD_TEXT = {"blocked": "its source is on the blocked list", "terms": "its terms
              "unknown": "nobody has recorded what its terms say about AI use (ai_use is unknown in the outlet register)",
              "claude": "its robots.txt blocks Claude by name", "mastodon": "Mastodon servers ask that posts not be used for AI",
              "publication": "the publication_rule of its sources.csv row says counts only or no publication",
-             "youtube": "YouTube forbids new metrics from its data without its approval (youtube-metrics in sources.csv)"}
+             "youtube": "YouTube forbids new metrics from its data without its approval (youtube-metrics in sources.csv)",
+             "purpose": "the purpose of its sources.csv row doesn't cover this step"}
 
 
 def item_reasons(domain: str, platform: str = "", data=None) -> tuple:
@@ -2213,9 +2214,29 @@ def step_allowed(df: pd.DataFrame, step: str, data=None, include=()) -> pd.Serie
     return step_block(df, step, data, include) == ""
 
 
+def purposes(data) -> dict:
+    """{sources.csv key: the steps its purpose covers} for every row with a purpose. A row whose purpose can't be
+    read covers no step. Rows with a blank purpose, or all, are left out: they cover every step."""
+    out = {}
+    for key, row in ((load_registry(data) if data else None) or {}).items():
+        steps, why = parse_purpose(row.get("purpose"))
+        if why:
+            out[key] = set()
+        elif steps is not None:
+            out[key] = steps
+    return out
+
+
 def step_block(df: pd.DataFrame, step: str, data=None, include=()) -> pd.Series:
-    """For each row, the reason that keeps it out of a step of the permission table, or ''."""
-    return pd.Series([first_block(r, step, include) for r in step_reasons(df, data)], index=df.index, dtype=object)
+    """For each row, the reason that keeps it out of a step, or ''. The permission table decides first. Then the
+    purpose of each sources.csv row that governs the item (rule_keys) must cover the step, or the reason is
+    'purpose'."""
+    out = pd.Series([first_block(r, step, include) for r in step_reasons(df, data)], index=df.index, dtype=object)
+    narrow = {k for k, s in purposes(data).items() if step not in s} if data and len(df) else set()
+    if narrow:
+        off = rule_keys(df).map(lambda ks: any(k in narrow for k in ks)).astype(bool)
+        out = out.where(~(off & (out == "")), "purpose")
+    return out
 
 
 def hold_reasons(df: pd.DataFrame, data=None, include=()) -> pd.Series:
@@ -2257,7 +2278,8 @@ MODEL_SKIP_TEXT = {"blocked": "their source is on the blocked list", "terms": "t
                    "claude": "their robots.txt blocks Claude by name", "mastodon": "they are Mastodon posts",
                    "publication": "the publication_rule of their sources.csv row says counts only or no publication",
                    "youtube": "YouTube's developer policies forbid new metrics from its data without YouTube's approval "
-                              "(approve youtube-metrics in sources.csv once YouTube has approved it)"}
+                              "(approve youtube-metrics in sources.csv once YouTube has approved it)",
+                   "purpose": "the purpose of their sources.csv row doesn't cover the models"}
 
 
 def model_skip(df: pd.DataFrame, data=None, include_unknown: bool = False, step: str = "model") -> pd.Series:
@@ -5763,7 +5785,7 @@ def iso(d: str) -> str:
 
 
 SOURCE_REGISTRY = _PLATFORMS["sources"]
-REGISTRY_COLUMNS = ["source", "decision", "approval_ref", "reviewer", "date_checked", "expires", "terms_url", "robots_url",
+REGISTRY_COLUMNS = ["source", "decision", "basis", "purpose", "approval_ref", "reviewer", "date_checked", "expires", "terms_url", "robots_url",
                     "api_docs_url", "allowed_fields", "rate_limits", "retention_rule", "publication_rule", "notes",
                     "robots_checked", "robots_sha256", "terms_fetched", "terms_sha256"]
 APPROVAL_DAYS = 365          # an approval with no expires date lasts this long after date_checked
@@ -5782,9 +5804,10 @@ def load_registry(data) -> dict | None:
 
 def approval(reg: dict | None, key: str) -> tuple[bool, str]:
     """Whether sources.csv approves this source ('gdelt', 'site:ghanaweb.com', 'fulltext:citinewsroom.com'), and
-    why not. An approval needs decision=approve, date_checked and reviewer. Restricted sources also need
-    approval_ref. A site that SITE_RULES blocks can't be approved, and a headlines-only site can't be
-    approved for full text. Nothing is approved while the policy files can't be read (POLICY_ERROR)."""
+    why not. An approval needs decision=approve, date_checked, reviewer and a basis (operator, ethics, platform or
+    licence). A basis other than operator needs approval_ref. Restricted sources need approval_ref and a basis other
+    than operator. purpose must name steps the script knows, or be blank for all. A site that SITE_RULES blocks
+    can't be approved, and a headlines-only site can't be approved for full text. Nothing is approved while the policy files can't be read (POLICY_ERROR)."""
     if POLICY_ERROR:
         return False, POLICY_ERROR
     key = key.strip().lower()
@@ -5818,6 +5841,17 @@ def approval(reg: dict | None, key: str) -> tuple[bool, str]:
                        "(and expires, if you set one)")
     if key in RESTRICTED and not str(row.get("approval_ref", "")).strip():
         return False, f"{key} is restricted and needs approval_ref. {RESTRICTED[key]}"
+    basis, why = parse_basis(row.get("basis"))
+    if why:
+        return False, f"the approval of {key}: {why}"
+    if basis != "operator" and not str(row.get("approval_ref", "")).strip():
+        return False, f"the approval of {key} rests on {BASIS_TEXT[basis].split(' (')[0]}, so it needs approval_ref naming it"
+    if key in RESTRICTED and basis == "operator":
+        return False, (f"{key} is restricted, so your own review isn't enough: its basis must be ethics, platform or licence, "
+                       f"whichever approval_ref names. {RESTRICTED[key]}")
+    why = parse_purpose(row.get("purpose"))[1]
+    if why:
+        return False, f"the approval of {key}: {why}"
     allowed, why = parse_allowed_fields(row.get("allowed_fields"))
     why = why or parse_publication_rule(row.get("publication_rule"))[1]
     if why:
@@ -5831,6 +5865,50 @@ def approval(reg: dict | None, key: str) -> tuple[bool, str]:
                            "terms page you read (https://...). Better still, record the verdict and clause in "
                            "references/policy/outlets.csv")
     return True, ""
+
+
+# basis and purpose in sources.csv. basis says what the approval rests on. purpose says which steps of the
+# permission table it covers (PERMISSION_STEPS). Both are checked when a row is approved.
+BASIS_WORDS = {"operator": "operator", "own review": "operator", "self": "operator", "reviewer": "operator",
+               "ethics": "ethics", "ethics board": "ethics", "irb": "ethics", "rec": "ethics",
+               "platform": "platform", "platform approval": "platform", "api approval": "platform",
+               "licence": "licence", "license": "licence", "rightsholder licence": "licence", "rightsholder license": "licence"}
+BASIS_TEXT = {"operator": "the reviewer's own reading of the source's terms",
+              "ethics": "an ethics board's decision (approval_ref names it)",
+              "platform": "the platform's written approval (approval_ref names it)",
+              "licence": "a licence from the rightsholder (approval_ref names it)"}
+PURPOSE_WORDS = {"all": "all", "count": "count", "counts": "count", "counting": "count", "volumes": "count",
+                 "stats": "stats", "statistics": "stats", "networks": "stats", "keyness": "stats",
+                 "model": "model", "models": "model", "sentiment": "model", "topics": "model",
+                 "embed": "embed", "embeddings": "embed",
+                 "llm": "llm", "claude": "llm", "ai assistant": "llm", "reading": "llm",
+                 "transcribe": "transcribe", "transcription": "transcribe",
+                 "publish": "publish", "publication": "publish", "sources": "publish"}
+
+
+def parse_basis(text) -> tuple[str, str]:
+    """A basis cell as operator, ethics, platform or licence, with an error when it is blank or unknown."""
+    if _blank(text):
+        return "", ("basis is blank. Say what the approval rests on: operator (your own reading of the terms), ethics "
+                    "(an ethics board's decision), platform (the platform's written approval) or licence (the rightsholder's)")
+    w = " ".join(str(text).lower().split())
+    if w not in BASIS_WORDS:
+        return "", f"basis is {str(text).strip()!r}, which the script doesn't know. Use operator, ethics, platform or licence"
+    return BASIS_WORDS[w], ""
+
+
+def parse_purpose(text) -> tuple[set | None, str]:
+    """The steps a purpose cell covers, or None when it is blank or says all (every step the permission table
+    allows), with an error for a word the script doesn't know."""
+    if _blank(text):
+        return None, ""
+    words = [w.strip().lower() for w in re.split(r"[,;/]|\band\b", str(text)) if w.strip()]
+    bad = [w for w in words if w not in PURPOSE_WORDS]
+    if bad:
+        return None, (f"purpose has {', '.join(repr(w) for w in bad)}, which the script can't enforce. Use steps from: "
+                      + ", ".join(PERMISSION_STEPS) + ", or all")
+    steps = {PURPOSE_WORDS[w] for w in words}
+    return (None if "all" in steps else steps), ""
 
 
 # allowed_fields and publication_rule in sources.csv. Both are checked when a row is approved: a word the
@@ -6202,7 +6280,7 @@ def cmd_init(a):
             row = rows.setdefault(key, _registry_row(key))
             if row.get("decision") == "blocked":
                 continue
-            row.update(decision="approve", reviewer=a.reviewer.strip(), date_checked=today,
+            row.update(decision="approve", basis="operator", reviewer=a.reviewer.strip(), date_checked=today,
                        notes=(PRESET_APPROVALS[name] + " " + row.get("notes", "")).strip())
     pd.DataFrame(list(rows.values()), columns=REGISTRY_COLUMNS).to_csv(reg, index=False)
     print(f"{'wrote' if not old else 'updated'} {reg}: {len(rows)} sources, {added} new"
@@ -6211,6 +6289,10 @@ def cmd_init(a):
         print(f"Ethics review: {eth.get('status')}. collect, fetch-text and transcribe wait until it is recorded with --ethics "
               "approved, exempt or not-human-subjects and --ethics-ref.")
     print(f"Retention: items are deleted {study['retain_days']} days after collection (--retain-days to change).")
+    nobasis = [k for k, r in rows.items() if r.get("decision", "").strip().lower() in APPROVE_WORDS and _blank(r.get("basis"))]
+    if nobasis:
+        print("Approved without a basis, so not approved yet: " + ", ".join(nobasis[:12]) + (" and more" if len(nobasis) > 12 else "")
+              + ". Fill in basis (operator, ethics, platform or licence) for each.")
     waiting = [k for k, r in rows.items() if r.get("decision", "").strip().lower() not in APPROVE_WORDS | {"blocked"}]
     if waiting:
         print("Not approved yet: " + ", ".join(waiting[:12]) + (" and more" if len(waiting) > 12 else "") + ". Read each source's terms, "
@@ -7029,8 +7111,8 @@ def cmd_policy_audit(a):
     today = datetime.now(timezone.utc).date()
     study_days = int(load_study(data).get("retain_days") or DEFAULT_RETAIN_DAYS)
     L = ["# Policy audit", "", f"Run folder: {data}. Written {today}. No request was sent.", "",
-         "| Source | Approved | Approval ends | Keep items (days) | Hosts | Policy file | robots.txt checked |",
-         "|---|---|---|---|---|---|---|"]
+         "| Source | Approved | Basis | Purpose | Approval ends | Keep items (days) | Hosts | Policy file | robots.txt checked |",
+         "|---|---|---|---|---|---|---|---|---|"]
     todo, stale = [], set(stale_robots(reg, today))
     for key in sorted(reg):
         row = reg[key]
@@ -7040,7 +7122,10 @@ def cmd_policy_audit(a):
         pol = terms_entry(dom) if dom else None
         days = min(d for d in (study_days, retention_days(row.get("retention_rule"))) if d)
         rc = str(row.get("robots_checked", "")).strip() or ("-" if not dom else "never")
-        L.append(f"| {key} | {'yes' if ok else 'no'} | {until or '-'} | {days} | {', '.join(_row_hosts(key)) or '-'} | "
+        bas = parse_basis(row.get("basis"))[0] or "-"
+        pur = parse_purpose(row.get("purpose"))
+        pur = "?" if pur[1] else ("all" if pur[0] is None else ", ".join(s for s in PERMISSION_STEPS if s in pur[0]))
+        L.append(f"| {key} | {'yes' if ok else 'no'} | {bas} | {pur} | {until or '-'} | {days} | {', '.join(_row_hosts(key)) or '-'} | "
                  f"{(pol['verdict'] + ', AI use ' + pol['ai_use']) if pol else '-'} | {rc}{' (recheck)' if key in stale else ''} |")
         if not ok and str(row.get("decision", "")).strip().lower() != "blocked":
             todo.append(f"- {key}: {why}")
@@ -7881,6 +7966,7 @@ def _approve_for_test(folder: Path, sources: list[str], ref: str = ""):
     """A sources.csv that approves these sources, for the self-test."""
     folder.mkdir(parents=True, exist_ok=True)
     rows = [{**{c: "" for c in REGISTRY_COLUMNS}, "source": s, "decision": "approve", "reviewer": "selftest",
+             "basis": "platform" if s in RESTRICTED else "operator",
              "date_checked": f"{datetime.now(timezone.utc):%Y-%m-%d}", "approval_ref": ref,
              "terms_url": f"https://{s.partition(':')[2] or 'example.org'}/terms"} for s in sources]
     pd.DataFrame(rows, columns=REGISTRY_COLUMNS).to_csv(folder / "sources.csv", index=False)
@@ -8532,7 +8618,7 @@ def _selftest_review_fixes(tmp: Path):
             raise AssertionError("a feed whose site names an RSL licence was read")
         except Blocked as e:
             assert e.kind == "rsl" and "approval_ref" in e.why, (e.kind, e.why)
-        reg = {"site:rsl.example": {"decision": "approve", "reviewer": "t", "date_checked": str(date.today()),
+        reg = {"site:rsl.example": {"decision": "approve", "basis": "operator", "reviewer": "t", "date_checked": str(date.today()),
                                     "terms_url": "https://rsl.example/terms", "approval_ref": "RSL licence 42"}}
         assert licensed_domains(reg) == ["rsl.example"]
         HTTP.licensed = licensed_domains(reg)
@@ -8546,9 +8632,9 @@ def _selftest_review_fixes(tmp: Path):
         except Blocked as e:
             assert e.kind == "tdm", e.kind
         # a row covers its exact host only: a subdomain needs its own approved row
-        reg = {"site:par.example": {"decision": "approve", "reviewer": "t", "date_checked": str(date.today()),
+        reg = {"site:par.example": {"decision": "approve", "basis": "operator", "reviewer": "t", "date_checked": str(date.today()),
                                     "terms_url": "https://par.example/terms"},
-               "site:news.par.example": {"decision": "approve", "reviewer": "t", "date_checked": str(date.today()),
+               "site:news.par.example": {"decision": "approve", "basis": "operator", "reviewer": "t", "date_checked": str(date.today()),
                                          "terms_url": "https://par.example/terms"}}
         assert approval(reg, "site:par.example")[0] and approval(reg, "site:news.par.example")[0]
         ok_, why_ = approval(reg, "site:shop.par.example")
@@ -9055,7 +9141,7 @@ def _selftest_section_f(tmp: Path) -> None:
     global HTTP
     today = datetime.now(timezone.utc).date()
     # approvals: date format, future dates, expiry
-    base = {"decision": "approve", "reviewer": "t", "terms_url": "https://x.example/terms"}
+    base = {"decision": "approve", "basis": "operator", "reviewer": "t", "terms_url": "https://x.example/terms"}
     reg = {"gdelt": {**base, "date_checked": "12/03/2026"}, "bluesky": {**base, "date_checked": str(today + timedelta(days=3))},
            "site:old.example": {**base, "date_checked": str(today - timedelta(days=400))},
            "site:renewed.example": {**base, "date_checked": str(today - timedelta(days=400)), "expires": str(today + timedelta(days=10))},
@@ -9068,6 +9154,34 @@ def _selftest_section_f(tmp: Path) -> None:
     assert not approval(reg, "site:new.example")[0] and "terms_url" in approval(reg, "site:new.example")[1]
     reg["site:new.example"]["terms_url"] = "https://new.example/terms"
     assert approval(reg, "site:new.example")[0]
+    # basis and purpose: every approval says what it rests on, and its purpose limits the steps
+    pb = {"site:pb.example": {**base, "date_checked": str(today), "terms_url": "https://pb.example/terms"}}
+    for basis, ref, why in (("", "", "basis is blank"), ("gut feeling", "", "doesn't know"),
+                            ("ethics", "", "needs approval_ref"), ("licence", "", "needs approval_ref")):
+        pb["site:pb.example"].update(basis=basis, approval_ref=ref)
+        ok_, why_ = approval(pb, "site:pb.example")
+        assert not ok_ and why in why_, (basis, why_)
+    pb["site:pb.example"].update(basis="Ethics board", approval_ref="REC-7")
+    assert approval(pb, "site:pb.example")[0]
+    pb["reddit"] = {**base, "date_checked": str(today), "basis": "operator", "approval_ref": "R4R 1"}
+    assert "your own review isn't enough" in approval(pb, "reddit")[1]
+    pb["reddit"]["basis"] = "platform"
+    assert approval(pb, "reddit")[0]
+    pb["site:pb.example"]["purpose"] = "counts, gossip"
+    assert "purpose has 'gossip'" in approval(pb, "site:pb.example")[1]
+    assert parse_purpose("counts, statistics and Claude")[0] == {"count", "stats", "llm"} and parse_purpose("all")[0] is None
+    pd_ = tmp / "purpose"
+    _approve_for_test(pd_, ["site:citinewsroom.com", "bluesky"])
+    rp = pd.read_csv(pd_ / "sources.csv", dtype=str, keep_default_na=False)
+    rp.loc[rp["source"] == "site:citinewsroom.com", "purpose"] = "count, stats, publish"
+    rp.to_csv(pd_ / "sources.csv", index=False)
+    pi = pd.DataFrame({"url": ["https://citinewsroom.com/a", "https://bsky.app/profile/a/post/1"], "platform": ["news", "bluesky"],
+                       "permission_id": ["site:citinewsroom.com", "bluesky"]})
+    assert step_block(pi, "model", pd_).tolist() == ["purpose", ""] and hold_reasons(pi, pd_).tolist() == ["purpose", ""]
+    assert step_allowed(pi, "publish", pd_).tolist() == [True, True] and step_allowed(pi, "count", pd_).tolist() == [True, True]
+    rp.loc[rp["source"] == "site:citinewsroom.com", "purpose"] = "count, nonsense"
+    rp.to_csv(pd_ / "sources.csv", index=False)
+    assert step_block(pi, "count", pd_).tolist() == ["purpose", ""], "a purpose that can't be read covers no step"
     assert retention_days("delete after 30 days") == 30 and retention_days("24 hours") == 1 and retention_days("6 months") == 180
     assert retention_days("with the study") is None
 
