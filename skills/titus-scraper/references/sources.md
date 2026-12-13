@@ -78,9 +78,17 @@ Every restricted, preset and `api_hosts` source must also be under `sources`, an
 
 `references/policy/permissions.csv` says what each step may do with an item, by the reasons the item has. It has one row per reason and one column per step:
 
-- `model`: the local sentiment, emotion, stance, entity and topic models.
-- `embed`: the sentence embeddings behind the BERTopic topic model.
-- `llm`: what Claude reads, through the reading packet and the report's source lists.
+| Step | What it covers |
+|---|---|
+| `count` | volumes and descriptives |
+| `stats` | term counts, keyness, networks, main headlines and robustness checks |
+| `model` | the local sentiment, emotion, stance, entity and topic models |
+| `embed` | the sentence embeddings behind the BERTopic topic model |
+| `llm` | what Claude reads, through the reading packet and the report's source lists |
+| `transcribe` | the speech-to-text model run on a post's video |
+| `publish` | the report's list of sources |
+
+Nothing in the skill trains a model, so there is no training step.
 
 Each cell is `allow`, `deny` or `review`. `review` keeps the item out unless the run passes the switch for it:
 
@@ -92,7 +100,9 @@ Each cell is `allow`, `deny` or `review`. `review` keeps the item out unless the
 
 The reasons are found by the script, and an item can have several. They are `blocked`, `terms`, `robots`, `claude`, `unknown`, `mastodon`, `publication` and `youtube`. A step leaves an item out when any of its reasons says `deny`, or says `review` without the switch. The script reports the first such reason, in that order.
 
-Every item still counts in the figures. The table can't add a reason, and it can't use `review` where no switch exists: the script checks the table when it starts and refuses it. If it can't be read, every request is refused, and `analyze` and `digest` stop. A change to the table changes what the models and Claude see, so read the terms behind a reason before you relax its row.
+`analyze` writes each item's reasons to the `permission_reasons` column of `posts_analyzed.parquet`. Every later step checks both that label and the policy as it is now, and follows whichever is stricter. So a site whose terms changed to forbid AI use is held back at once, and a site that was relaxed stays held until you run `analyze` again.
+
+The table can't add a reason, and it can't use `review` where no switch exists: the script checks the table when it starts and refuses it. If it can't be read, every request is refused, and `analyze`, `digest` and `transcribe` stop. A change to the table changes what the models and Claude see, so read the terms behind a reason before you relax its row.
 
 ## Restricted sources
 

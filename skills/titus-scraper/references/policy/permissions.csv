@@ -1,9 +1,9 @@
-reason,model,embed,llm,meaning
-blocked,deny,deny,deny,"The item comes from a platform the skill no longer collects (Threads, Instagram), as in an older run folder."
-terms,deny,deny,deny,The outlet register says the site's terms forbid AI use (ai_use=forbidden).
-robots,deny,deny,deny,"The site's robots.txt says no to AI use: Content-Signal, Content-Usage, __usage_ai-training or an RSL licence."
-claude,allow,allow,review,The site's robots.txt blocks a Claude user agent from the whole site. digest --include-claude-blocked lets Claude read it.
-unknown,review,review,review,A news or blog item whose outlet's AI use nobody has recorded. analyze --include-unknown-ai and digest --include-unknown-ai let it in.
-mastodon,allow,allow,review,A Mastodon post. Several servers say in robots.txt that posts are not for AI. digest --include-mastodon lets Claude read it.
-publication,allow,allow,deny,The publication_rule of the item's sources.csv row says counts only or no publication.
-youtube,deny,deny,allow,A YouTube item while sources.csv doesn't approve youtube-metrics: YouTube forbids new metrics from its data without its approval.
+reason,count,stats,model,embed,llm,transcribe,publish,meaning
+blocked,allow,allow,deny,deny,deny,deny,allow,"The item comes from a platform the skill no longer collects (Threads, Instagram), as in an older run folder."
+terms,allow,allow,deny,deny,deny,deny,allow,The outlet register says the site's terms forbid AI use (ai_use=forbidden).
+robots,allow,allow,deny,deny,deny,deny,allow,"The site's robots.txt says no to AI use: Content-Signal, Content-Usage, __usage_ai-training or an RSL licence."
+claude,allow,allow,allow,allow,review,allow,allow,The site's robots.txt blocks a Claude user agent from the whole site. digest --include-claude-blocked lets Claude read it.
+unknown,allow,allow,review,review,review,deny,allow,A news or blog item whose outlet's AI use nobody has recorded. analyze --include-unknown-ai and digest --include-unknown-ai let it in.
+mastodon,allow,allow,allow,allow,review,allow,allow,A Mastodon post. Several servers say in robots.txt that posts are not for AI. digest --include-mastodon lets Claude read it.
+publication,allow,allow,allow,allow,deny,allow,deny,The publication_rule of the item's sources.csv row says counts only or no publication.
+youtube,allow,allow,deny,deny,allow,deny,allow,A YouTube item while sources.csv doesn't approve youtube-metrics: YouTube forbids new metrics from its data without its approval.

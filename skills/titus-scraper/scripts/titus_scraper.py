@@ -459,7 +459,12 @@ except (OSError, ValueError) as _e:
         f"the platform rules {PLATFORMS_FILE.name} can't be used ({_e}). Fix them before collecting"
 
 PERMISSIONS_FILE = POLICY_DIR / "permissions.csv"
-PERMISSION_STEPS = ("model", "embed", "llm")       # local models, embeddings, what Claude reads
+# count: volumes and descriptives. stats: term counts, keyness, networks, headlines and robustness. model: the
+# local sentiment, emotion, stance, entity and topic models. embed: the sentence embeddings behind BERTopic.
+# llm: what Claude reads. transcribe: the speech-to-text model on a post's video. publish: the report's source
+# lists. Nothing in the skill trains a model, so there is no training step.
+PERMISSION_STEPS = ("count", "stats", "model", "embed", "llm", "transcribe", "publish")
+LABEL_COLUMN = "permission_reasons"   # analyze writes each item's reasons here, separated by spaces
 # The reasons the script can find on an item, in the order it reports them. An item can have several.
 PERMISSION_REASONS = ("blocked", "terms", "robots", "claude", "unknown", "mastodon", "publication", "youtube")
 # The switches that let a 'review' cell through, by reason and step. A review cell with no switch here
@@ -2172,7 +2177,9 @@ def hold_reason(domain: str, platform: str = "", data=None, include=()) -> str:
 def step_reasons(df: pd.DataFrame, data=None) -> pd.Series:
     """The permission reasons of each row, as a tuple: those of item_reasons, plus publication when the
     publication_rule of its sources.csv row says counts only or no publication, plus youtube for a YouTube item
-    while sources.csv doesn't approve youtube-metrics."""
+    while sources.csv doesn't approve youtube-metrics. When the rows carry the label analyze wrote
+    (LABEL_COLUMN), its reasons are added too, so a step after analyze follows whichever is stricter: the
+    label, or the policy as it is now. Run analyze again to relabel after the policy changes."""
     if not len(df):
         return pd.Series([], index=df.index, dtype=object)
     doms = df["url"].fillna("").astype(str).map(domain_of) if "url" in df else pd.Series("", index=df.index)
@@ -2188,8 +2195,22 @@ def step_reasons(df: pd.DataFrame, data=None) -> pd.Series:
     shut = unlisted_mask(df, data)
     yt = (plats == "youtube") & (not ((plats == "youtube").any() and approval(load_registry(data) if data else None,
                                                                               "youtube-metrics")[0]))
-    return pd.Series([memo[k] + (("publication",) if s else ()) + (("youtube",) if y else ())
-                      for k, s, y in zip(zip(doms, plats), shut, yt)], index=df.index, dtype=object)
+    labels = (df[LABEL_COLUMN].fillna("").astype(str).str.split().map(tuple) if LABEL_COLUMN in df
+              else pd.Series([()] * len(df), index=df.index, dtype=object))
+    return pd.Series([tuple(dict.fromkeys(memo[k] + (("publication",) if s else ()) + (("youtube",) if y else ()) + lab))
+                      for k, s, y, lab in zip(zip(doms, plats), shut, yt, labels)], index=df.index, dtype=object)
+
+
+def permission_label(df: pd.DataFrame, data=None) -> pd.Series:
+    """Each row's permission reasons from the policy as it is now, ignoring any older label, as the text analyze
+    stores in LABEL_COLUMN ('' for an item with none)."""
+    fresh = df.drop(columns=[LABEL_COLUMN], errors="ignore")
+    return step_reasons(fresh, data).map(" ".join)
+
+
+def step_allowed(df: pd.DataFrame, step: str, data=None, include=()) -> pd.Series:
+    """True for the rows a step may use (step_block is '')."""
+    return step_block(df, step, data, include) == ""
 
 
 def step_block(df: pd.DataFrame, step: str, data=None, include=()) -> pd.Series:
@@ -3336,10 +3357,11 @@ def query_terms(meta: dict) -> list[str]:
 def relevant_sources(df, meta: dict, n: int = 10, data=None) -> pd.DataFrame:
     """The n most relevant news articles and blog posts, one per outlet first. An item scores higher when its
     headline names the query (three points per term), when its text does (one point per mention, up to five),
-    and when it belongs to a story that several outlets ran. n = 0 returns every item, ranked. Items whose
-    publication_rule says counts only or no publication are never listed."""
+    and when it belongs to a story that several outlets ran. n = 0 returns every item, ranked. Items the publish
+    column of the permission table keeps out (a publication_rule that says counts only or no publication) are
+    never listed."""
     if data is not None and len(df):
-        df = df[~unlisted_mask(df, data)]
+        df = df[step_allowed(df, "publish", data)]
     sl = source_list(df)
     sl = sl[sl["url"].astype(str).str.startswith("http")]
     if sl.empty:
@@ -6665,6 +6687,14 @@ def cmd_analyze(a):
     if df.empty:
         raise SystemExit("No posts left after cleaning. Check the query, the window, audit.md and the manifest.")
     df = df.reset_index(drop=True)
+    df[LABEL_COLUMN] = permission_label(df, a.data)       # every later step checks this label
+    gone = step_block(df, "count", a.data)
+    if (gone != "").any():
+        for k, n in gone[gone != ""].value_counts().items():
+            print(f"note: {int(n):,} items left out of every count because {HOLD_TEXT[k]} (permission table).")
+        df = df[gone == ""].reset_index(drop=True)
+        if df.empty:
+            raise SystemExit("The permission table lets no item be counted.")
     qwords = query_stopwords(a.value, (a.alias or []) + (a.counter or []))
     meta = {"type": a.type, "value": a.value, "label": q.label(), "aliases": a.alias or [], "counter": a.counter or [], "exclude": a.exclude or [],
             "variants": q.variant_table(), "query_tags": q.hashtags() + q.counter_tags(),
@@ -6672,19 +6702,25 @@ def cmd_analyze(a):
             "stance_target": a.stance_target or a.value, "min_edge": a.min_edge, "min_tag_edge": a.min_tag_edge,
             "near_dup": a.near_dup, "english_only": not a.all_languages, "notes": [], "network": a.network,
             "flow_window": a.flow_window, "videos_transcribed": int(df["has_transcript"].sum()) if "has_transcript" in df else 0}
-    pd.DataFrame(term_counts(df, qwords).most_common(200), columns=["term", "count"]).to_csv(out / "top_terms.csv", index=False)
+    smask = step_allowed(df, "stats", a.data)     # term counts, networks, headlines, keyness, robustness
+    sdf = df[smask]
+    meta["stats_skipped"] = int((~smask).sum())
+    if meta["stats_skipped"]:
+        meta["notes"].append(f"{meta['stats_skipped']:,} items were counted but left out of the term counts, networks, "
+                             "headlines, keyness and robustness checks (permission table).")
+    pd.DataFrame(term_counts(sdf, qwords).most_common(200), columns=["term", "count"]).to_csv(out / "top_terms.csv", index=False)
     import networkx as nx
     if a.network == "post":
-        nx.write_gexf(cooccurrence_network(df, qwords, a.min_edge), out / "word_network.gexf")
+        nx.write_gexf(cooccurrence_network(sdf, qwords, a.min_edge), out / "word_network.gexf")
     else:
-        wf = word_flow_network(df, qwords, window=a.flow_window, min_count=a.min_edge)
+        wf = word_flow_network(sdf, qwords, window=a.flow_window, min_count=a.min_edge)
         nx.write_gexf(wf, out / "word_network.gexf")
         pd.DataFrame(flow_edges(wf, top=200)).to_csv(out / "word_flow_edges.csv", index=False)
-    heads = main_headlines(df, qwords)
+    heads = main_headlines(sdf, qwords)
     (out / "headlines.json").write_text(json.dumps(heads, indent=2))
     sl = source_list(df)
     sl.to_csv(out / "sources.csv", index=False)
-    hg = hashtag_network(df, meta["query_tags"], a.min_tag_edge)
+    hg = hashtag_network(sdf, meta["query_tags"], a.min_tag_edge)
     nx.write_gexf(hg, out / "hashtag_network.gexf")
     nb = network_neighbours(hg)
     if nb:
@@ -6734,8 +6770,8 @@ def cmd_analyze(a):
             df["topic_nmf"] = pd.Series(nmf["ids"], index=mdf.index)
             nmf["table"].to_csv(out / "topics_nmf.csv", index=False)
             meta.update(nmf_k=nmf["k"], nmf_stability=nmf["stability"])
-    (out / "keyness.json").write_text(json.dumps(keyness(df, qwords), indent=2))
-    rb = robustness(df, q)
+    (out / "keyness.json").write_text(json.dumps(keyness(df[smask], qwords), indent=2))
+    rb = robustness(df[smask], q)
     if len(rb):
         rb.to_csv(out / "robustness.csv", index=False)
     summary = {"posts": len(df), "by_platform": df["platform"].value_counts().to_dict(),
@@ -6747,7 +6783,7 @@ def cmd_analyze(a):
                "videos_transcribed": meta["videos_transcribed"],
                "by_kind": df["kind"].value_counts().to_dict(), "by_match_type": df["match_type"].value_counts().to_dict(),
                "first": str(df["created_at"].min()), "last": str(df["created_at"].max()),
-               "suspect_items": int(df["suspect"].sum()), "top_terms": dict(term_counts(df, qwords).most_common(30)),
+               "suspect_items": int(df["suspect"].sum()), "top_terms": dict(term_counts(sdf, qwords).most_common(30)),
                "audit_warnings": json.loads((out / "audit.json").read_text())["warnings"]}
     for col, name in (("sent_label", "sentiment"), ("emo_label", "emotion"), ("stance_label", "stance")):
         if col in df:
@@ -6904,6 +6940,16 @@ def cmd_digest(a):
               f"has checked. Ask the user before writing the blog post.")
 
 
+def transcribe_block(cands: pd.DataFrame, data=None) -> pd.Series:
+    """For each video candidate, the reason the permission table keeps its post out of transcription, or ''.
+    The post's own address and platform decide it."""
+    if not len(cands):
+        return pd.Series([], index=cands.index, dtype=object)
+    posts = pd.DataFrame({"url": cands["post_url"].fillna("").astype(str), "platform": cands["platform"].fillna("").astype(str)},
+                         index=cands.index)
+    return step_block(posts, "transcribe", data)
+
+
 def cmd_videos(a):
     """Lists the posts that carry a video, so the user can approve transcription. Downloads nothing."""
     data = Path(a.data)
@@ -6912,6 +6958,9 @@ def cmd_videos(a):
     df = pd.read_parquet(src) if src.exists() else load_posts(data)
     c = video_candidates(df)
     reg = load_registry(data)
+    why_not = transcribe_block(c, data)
+    for i in c.index[c["can_transcribe"] & (why_not != "")]:
+        c.loc[i, ["can_transcribe", "why"]] = [False, f"the permission table keeps it out of transcription: {HOLD_TEXT[why_not[i]]}"]
     for i in c.index[c["can_transcribe"]]:
         ok, why = approval(reg, f"video:{domain_of(c.at[i, 'video_url'])}")
         if not ok:
@@ -6944,6 +6993,9 @@ def cmd_transcribe(a):
         raise SystemExit(f"Set {CONTACT_ENV} to your email or website first, so each request says who is asking.")
     cands = pd.read_csv(cpath)
     cands["can_transcribe"] = cands["can_transcribe"].astype(str).str.lower() == "true"
+    if POLICY_ERROR:
+        raise SystemExit(f"transcribe can't run: {POLICY_ERROR}.")
+    cands.loc[transcribe_block(cands, data) != "", "can_transcribe"] = False     # checked again: the file can be edited
     reg = load_registry(data)
     allowed = [k.split(":", 1)[1] for k in (reg or {}) if k.startswith("video:") and approval(reg, k)[0]]
     if not allowed:
@@ -7947,32 +7999,47 @@ def _selftest_policy(tmp: Path):
         except ValueError as e:
             assert why in str(e), (why, str(e))
     # the permission table: the real one loads, a step reads it, and each kind of mistake is refused
-    assert PERMISSIONS["terms"] == {"model": "deny", "embed": "deny", "llm": "deny"} and PERMISSIONS["claude"]["llm"] == "review"
+    assert PERMISSIONS["terms"] == {"count": "allow", "stats": "allow", "model": "deny", "embed": "deny", "llm": "deny",
+                                    "transcribe": "deny", "publish": "allow"} and PERMISSIONS["claude"]["llm"] == "review"
     assert first_block(("claude", "mastodon"), "llm") == "claude" and first_block(("claude",), "llm", ("claude",)) == ""
     assert first_block(("claude", "publication"), "llm", ("claude",)) == "publication" and first_block(("claude",), "model") == ""
     good_perm = PERMISSIONS_FILE.read_text(encoding="utf-8")
     bad_t = tmp / "bad_permissions.csv"
-    for text, why in ((good_perm.replace("reason,model", "reason,models", 1), "first line must be"),
-                      (good_perm.replace("\nterms,deny,deny,deny,", "\nterms,deny,deny,maybe,", 1), "allow, deny or review"),
-                      (good_perm.replace("\nterms,deny,deny,deny,", "\nterms,review,deny,deny,", 1), "no switch lets it through"),
+    T = "\nterms,allow,allow,deny,deny,deny,deny,allow,"
+    assert T in good_perm
+    for text, why in ((good_perm.replace("reason,count", "reason,counts", 1), "first line must be"),
+                      (good_perm.replace(T, "\nterms,allow,allow,deny,deny,maybe,deny,allow,", 1), "allow, deny or review"),
+                      (good_perm.replace(T, "\nterms,allow,allow,review,deny,deny,deny,allow,", 1), "no switch lets it through"),
                       (good_perm.replace("\nyoutube,", "\nvideo,", 1), "can't find the reason"),
                       ("\n".join(l for l in good_perm.split("\n") if not l.startswith("mastodon,")), "no row for mastodon"),
-                      (good_perm + "terms,deny,deny,deny,again\n", "has two rows"),
-                      (good_perm.replace("\nterms,deny,deny,deny,The", "\nterms,deny,deny,deny,,The", 1), "columns, not")):
+                      (good_perm + T.strip() + "again\n", "has two rows"),
+                      (good_perm.replace(T + "The", T + ",The", 1), "columns, not")):
         bad_t.write_text(text, encoding="utf-8")
         try:
             load_permissions(bad_t)
             raise AssertionError(f"a bad permission table was accepted ({why})")
         except ValueError as e:
             assert why in str(e), (why, str(e))
-    saved_perm = dict(PERMISSIONS)
-    PERMISSIONS["claude"] = {"model": "deny", "embed": "allow", "llm": "review"}       # the table decides, not the code
+    saved_perm = {r: dict(v) for r, v in PERMISSIONS.items()}
+    PERMISSIONS["claude"] = {**PERMISSIONS["claude"], "model": "deny"}       # the table decides, not the code
     try:
         kb2 = pd.DataFrame({"url": ["https://www.thehindu.com/a"], "platform": ["news"], "text": ["x"]})
         assert model_skip(kb2).tolist() == ["claude"] and model_skip(kb2, step="embed").tolist() == [""]
+        PERMISSIONS["claude"]["count"] = "deny"
+        assert step_block(kb2, "count").tolist() == ["claude"] and step_allowed(kb2, "stats").tolist() == [True]
     finally:
         PERMISSIONS.clear()
         PERMISSIONS.update(saved_perm)
+    # the label analyze writes: a later step follows whichever is stricter, the label or the policy now
+    lab = pd.DataFrame({"url": ["https://citinewsroom.com/a", "https://citinewsroom.com/b"], "platform": ["news", "news"]})
+    assert permission_label(lab).tolist() == ["", ""]
+    lab[LABEL_COLUMN] = ["terms", ""]
+    assert hold_reasons(lab).tolist() == ["terms", ""] and permission_label(lab).tolist() == ["", ""], "analyze relabels"
+    assert step_allowed(lab, "publish").tolist() == [True, True] and step_allowed(lab, "count").tolist() == [True, True]
+    # transcription: a video posted by an outlet whose terms forbid AI use, or whose AI use is unknown, is not transcribed
+    vc = pd.DataFrame({"post_url": ["https://www.ft.com/v", "https://unlisted-outlet.example/v", "https://bsky.app/profile/a/post/1",
+                                    "https://fosstodon.org/@a/1"], "platform": ["feeds", "feeds", "bluesky", "mastodon"]})
+    assert transcribe_block(vc).tolist() == ["terms", "unknown", "", ""], transcribe_block(vc).tolist()
     bad_p.write_text("{not json", encoding="utf-8")
     try:
         load_platforms(bad_p)
@@ -9212,6 +9279,7 @@ def _selftest_run(tmp: Path):
     assert au["match_type"].get("counter") and au["posts_per_author"]["bluesky"]["max"] >= 40
     df = pd.read_parquet(out / "posts_analyzed.parquet")
     assert df.loc[df["author_handle"] == "loudaccount", "suspect"].all()
+    assert LABEL_COLUMN in df and df[LABEL_COLUMN].fillna("").eq(permission_label(df, tmp)).all(), "analyze labels every item with its permission reasons"
     # stand-in model columns so the later steps and the PDF run without downloading models
     rs = random.Random(5)
     df["sent_label"] = [rs.choice(["negative", "neutral", "positive"]) for _ in range(len(df))]
