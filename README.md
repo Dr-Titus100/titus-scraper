@@ -42,7 +42,7 @@ When a source needs a key or login that isn't set, the run skips it and carries 
 - An ethics review recorded at setup (`init --ethics`), and a retention period that every command enforces when it runs. `purge --expired` applies it from a daily scheduled job, so a folder nobody opens is purged too
 - A outlet register for the news outlets, and checks for machine-readable opt-outs (TDMRep, RSL licences, `noai` and `noindex`)
 - One policy file: the outlet register also holds the blocked list, so the two can't disagree
-- `policy-audit`, which lists every source's approval, expiry, retention and hosts without sending a request, and `policy-refresh`, which reads robots.txt and the terms pages again and records their dates and hashes
+- `policy-audit`, which lists every source's approval, expiry, retention and hosts without sending a request, and `policy-refresh`, which reads robots.txt and the terms pages again, records their dates and hashes, and proposes changes to the outlet register in `policy_proposals.csv` for you to check
 - Provenance on each item (the collector, the approval behind it, when it expires, the publisher and the route), and approvals that expire after a year
 
 ## Install
