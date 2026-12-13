@@ -1,8 +1,9 @@
-"""The terms register (skills/titus-scraper/references/terms_register.csv) is the one policy file: the
-script builds its blocked list (SITE_RULES) from it. This test checks that it covers every news outlet the
-script knows, that every blocked, headlines-only or API row gives its reason, and that no review is older
-than a year. A review that goes out of date fails this test until someone reads the terms again and
-updates the row."""
+"""The outlet register (skills/titus-scraper/references/policy/outlets.csv) holds every fact about outlets
+and sites: the script builds its blocked list (SITE_RULES), its built-in outlet list (WORLD_NEWS) and its
+robots.txt notes (ROBOTS_SIGNALS) from it. This test checks the columns, that the built-in list is complete
+and in order, that every blocked, headlines-only or API row gives its reason, that the script keeps none of
+those tables itself, and that no review or robots.txt read is older than a year. A read that goes out of
+date fails this test until someone reads the terms or the robots.txt again and updates the row."""
 import ast
 import csv
 import unittest
@@ -11,8 +12,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / "skills" / "titus-scraper"
-REGISTER = SKILL / "references" / "terms_register.csv"
-COLUMNS = ["domain", "outlet", "country", "verdict", "ai_use", "terms_url", "date_read", "clause", "reviewer", "reason"]
+REGISTER = SKILL / "references" / "policy" / "outlets.csv"
+COLUMNS = ["domain", "outlet", "country", "verdict", "ai_use", "terms_url", "date_read", "clause", "reviewer", "reason",
+           "builtin_order", "robots_ai", "robots_claude", "robots_reference", "robots_date"]
 VERDICTS = {"unreviewed", "allowed", "headlines", "blocked", "api"}
 AI_USE = {"unknown", "allowed", "forbidden"}
 RULE_VERDICTS = {"blocked", "headlines", "api"}
@@ -20,15 +22,16 @@ MAX_AGE = timedelta(days=365)
 
 
 def script_values() -> dict:
-    """WORLD_NEWS read from the script's source, without importing it, and the names it assigns at the top."""
+    """The names the script assigns at the top, and whether each is a literal table, read from its source
+    without importing it."""
     tree = ast.parse((SKILL / "scripts" / "titus_scraper.py").read_text(encoding="utf-8"))
-    out = {"names": set()}
+    out = {"names": set(), "literal": set()}
     for node in tree.body:
         if isinstance(node, ast.Assign) and len(node.targets) == 1:
             name = getattr(node.targets[0], "id", "")
             out["names"].add(name)
-            if name == "WORLD_NEWS":
-                out[name] = ast.literal_eval(node.value)
+            if isinstance(node.value, (ast.List, ast.Dict, ast.Tuple)):
+                out["literal"].add(name)
     return out
 
 
@@ -41,7 +44,8 @@ class TermsRegister(unittest.TestCase):
             cls.rows = list(reader)
         cls.by_domain = {r["domain"]: r for r in cls.rows}
         vals = script_values()
-        cls.world, cls.names = vals["WORLD_NEWS"], vals["names"]
+        cls.names, cls.literal = vals["names"], vals["literal"]
+        cls.world = sorted((r for r in cls.rows if r["builtin_order"]), key=lambda r: int(r["builtin_order"]))
 
     def test_columns(self):
         self.assertEqual(self.columns, COLUMNS)
@@ -51,10 +55,23 @@ class TermsRegister(unittest.TestCase):
         dupes = sorted({d for d in domains if domains.count(d) > 1})
         self.assertEqual(dupes, [], f"domains listed twice: {dupes}")
 
-    def test_every_outlet_and_rule_has_a_row(self):
-        wanted = [d for d, _, _ in self.world]
-        missing = [d for d in wanted if d not in self.by_domain]
-        self.assertEqual(missing, [], f"add a row to terms_register.csv for: {missing}")
+    def test_builtin_list(self):
+        order = [int(r["builtin_order"]) for r in self.world]
+        self.assertEqual(order, list(range(1, len(order) + 1)), "builtin_order must run 1, 2, 3 ... with no gap or repeat")
+        for r in self.world:
+            self.assertTrue(r["outlet"].strip() and r["country"].strip(), f"{r['domain']}: a built-in outlet needs its name and country")
+
+    def test_robots_columns(self):
+        today = date.today()
+        for r in self.rows:
+            if not r["robots_date"]:
+                self.assertFalse(r["robots_ai"] or r["robots_claude"] or r["robots_reference"],
+                                 f"{r['domain']}: robots_ columns without robots_date")
+                continue
+            self.assertIn(r["robots_reference"], ("yes", "no"), r["domain"])
+            read = date.fromisoformat(r["robots_date"])
+            self.assertLessEqual(today - read, MAX_AGE,
+                                 f"{r['domain']}: its robots.txt was read on {read}, more than a year ago. Read it again and update the row.")
 
     def test_values(self):
         for r in self.rows:
@@ -83,9 +100,12 @@ class TermsRegister(unittest.TestCase):
             else:
                 self.assertFalse(r["reason"].strip(), f"{r['domain']}: only blocked, headlines and api rows take a reason")
 
-    def test_one_policy_file(self):
-        """The blocked list lives only in the register. A SITE_RULES table written into the script could drift from it."""
+    def test_one_policy_store(self):
+        """The blocked list, the built-in outlets and the robots.txt notes live only in the register. A table
+        written into the script could drift from it."""
         self.assertNotIn("SITE_RULES", self.names, "SITE_RULES must come from load_policy(), not a table in the script")
+        for name in ("WORLD_NEWS", "ROBOTS_SIGNALS"):
+            self.assertNotIn(name, self.literal, f"{name} must be built from the outlet register, not written into the script")
         src = (SKILL / "scripts" / "titus_scraper.py").read_text(encoding="utf-8")
         self.assertIn("_POLICY, SITE_RULES = load_policy()", src)
 

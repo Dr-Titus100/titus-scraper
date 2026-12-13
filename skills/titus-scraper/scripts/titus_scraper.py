@@ -290,18 +290,23 @@ class Blocked(HTTPError):
         self.status, self.url, self.body, self.why, self.kind = 0, url, why, why, kind
 
 
-POLICY_FILE = Path(__file__).resolve().parent.parent / "references" / "terms_register.csv"
-POLICY_COLUMNS = ["domain", "outlet", "country", "verdict", "ai_use", "terms_url", "date_read", "clause", "reviewer", "reason"]
+POLICY_DIR = Path(__file__).resolve().parent.parent / "references" / "policy"
+POLICY_FILE = POLICY_DIR / "outlets.csv"
+POLICY_COLUMNS = ["domain", "outlet", "country", "verdict", "ai_use", "terms_url", "date_read", "clause", "reviewer", "reason",
+                  "builtin_order", "robots_ai", "robots_claude", "robots_reference", "robots_date"]
 POLICY_VERDICTS = {"unreviewed", "allowed", "headlines", "blocked", "api"}
 POLICY_AI_USE = {"unknown", "allowed", "forbidden"}
 RULE_LEVEL = {"blocked": "block", "headlines": "headlines", "api": "api"}
 
 
 def load_policy(path: Path | None = None) -> tuple[dict, dict]:
-    """Reads the one policy file, references/terms_register.csv, and checks every row: a known verdict and
-    ai_use, one row per domain, and for a reviewed row an https terms page, a YYYY-MM-DD date that isn't in
-    the future, the clause and the reviewer. Rows whose verdict is blocked, headlines or api also need a
-    reason, and they make up SITE_RULES. Returns (rows by domain, SITE_RULES). Raises ValueError naming the
+    """Reads the outlet register, references/policy/outlets.csv, and checks every row against its schema: a
+    known verdict and ai_use, one row per domain, and for a reviewed row an https terms page, a YYYY-MM-DD
+    date that isn't in the future, the clause and the reviewer. Rows whose verdict is blocked, headlines or
+    api also need a reason, and they make up SITE_RULES. builtin_order, when set, is the outlet's place in
+    the built-in list (WORLD_NEWS), and such a row needs its outlet name and country. The robots_ columns
+    record what the site's robots.txt said about AI use (ROBOTS_SIGNALS): robots_date says when it was read,
+    and robots_reference is yes or no. Returns (rows by domain, SITE_RULES). Raises ValueError naming the
     first bad row."""
     path = Path(path or POLICY_FILE)
     with path.open(encoding="utf-8", newline="") as fh:
@@ -309,7 +314,7 @@ def load_policy(path: Path | None = None) -> tuple[dict, dict]:
         if reader.fieldnames != POLICY_COLUMNS:
             raise ValueError(f"its columns must be {', '.join(POLICY_COLUMNS)}")
         rows = list(reader)
-    by, rules, today = {}, {}, datetime.now(timezone.utc).date()
+    by, rules, today, seen_pos = {}, {}, datetime.now(timezone.utc).date(), set()
     for n, r in enumerate(rows, 2):
         if None in r or any(v is None for v in r.values()):
             width = len(POLICY_COLUMNS) + len(r.get(None) or []) - sum(v is None for k, v in r.items() if k is not None)
@@ -331,6 +336,26 @@ def load_policy(path: Path | None = None) -> tuple[dict, dict]:
                    else "the reviewer is missing" if not r["reviewer"].strip() else "")
         if not why and r["verdict"] in RULE_LEVEL and not r["reason"].strip():
             why = f"a {r['verdict']} row needs a reason"
+        if not why and r["builtin_order"].strip():
+            pos = r["builtin_order"].strip()
+            why = ("builtin_order must be a whole number from 1" if not pos.isdigit() or int(pos) < 1
+                   else f"builtin_order {pos} is used twice" if pos in seen_pos
+                   else "a built-in outlet needs its outlet name and country" if not (r["outlet"].strip() and r["country"].strip())
+                   else "")
+            seen_pos.add(pos)
+        if not why:
+            robots = [r[c].strip() for c in ("robots_ai", "robots_claude", "robots_reference")]
+            if r["robots_date"].strip():
+                try:
+                    read = date.fromisoformat(r["robots_date"].strip())
+                except ValueError:
+                    read = None
+                why = ("robots_date must be YYYY-MM-DD" if read is None else "robots_date is in the future" if read > today
+                       else "robots_reference must be yes or no" if robots[2] not in ("yes", "no")
+                       else "robots_claude lists user agents in lower case, separated by spaces"
+                       if robots[1] != robots[1].lower() or "," in robots[1] else "")
+            elif any(robots):
+                why = "the robots_ columns need robots_date, the day the robots.txt was read"
         if why:
             raise ValueError(f"line {n} ({d or 'blank'}): {why}")
         by[d] = r
@@ -339,8 +364,8 @@ def load_policy(path: Path | None = None) -> tuple[dict, dict]:
     return by, rules
 
 
-# Sites the skill never reads, or reads only for headlines, whatever the study. They come from the one policy
-# file, references/terms_register.csv: each row with the verdict blocked, headlines or api, with its reason and
+# Sites the skill never reads, or reads only for headlines, whatever the study. They come from the outlet
+# register, references/policy/outlets.csv: each row with the verdict blocked, headlines or api, with its reason and
 # the date its terms were read. Http checks them before each request and after each redirect. Every collector
 # sends its requests through Http, Reddit's PRAW calls included (guarded_session), and so do the video
 # downloads that transcribe hands to ffmpeg as local files.
@@ -354,7 +379,7 @@ try:
     _POLICY, SITE_RULES = load_policy()
 except (OSError, ValueError) as _e:
     _POLICY, SITE_RULES = {}, {}
-    POLICY_ERROR = f"the policy file {POLICY_FILE.name} can't be used ({_e}). Fix it before collecting"
+    POLICY_ERROR = f"the outlet register {POLICY_FILE.name} can't be used ({_e}). Fix it before collecting"
 SUMMARY_WORDS = 50          # most words kept from a feed item of a headlines-only site
 ROBOTS_SOURCES = {"feeds", "sitemaps", "news", "blogs", "fetch-text", "transcribe", "policy-refresh"}   # sources that read websites, not APIs
 NO_RAW_SOURCES = {"mastodon"}     # never keep raw bodies: a page can hold posts by authors who opted out
@@ -1778,89 +1803,13 @@ def robots_signals(text: str) -> dict:
             "licences": list(dict.fromkeys(licences))}
 
 
-# What each known outlet's and Mastodon server's robots.txt said about AI use when it was last read
-# (robots_signals): the lines that say no to AI use, the Claude user agents it blocks from the whole site,
-# whether it asks for reference-only use, and the date of the read. Items from these sites stay out of
-# what Claude reads (hold_reason). A run adds what its own reads find (robots_signals.json in the run
-# folder). Read the files again when you update this table.
-ROBOTS_SIGNALS = {
-    "3news.com": ("Content-Signal ai-train=no", "anthropic-ai claude-web claudebot", True, "2026-12-10"),
-    "abc.net.au": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
-    "abcnews.go.com": ("", "anthropic-ai", False, "2026-12-10"),
-    "aljazeera.com": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
-    "ansa.it": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
-    "apnews.com": ("", "anthropic-ai claude-searchbot claude-user claude-web claudebot", False, "2026-12-10"),
-    "bbc.co.uk": ("", "anthropic-ai claude-searchbot claude-web claudebot", False, "2026-12-10"),
-    "bbc.com": ("", "anthropic-ai claude-searchbot claude-web claudebot", False, "2026-12-10"),
-    "cnn.com": ("", "anthropic-ai claude-searchbot claude-user claude-web claudebot", False, "2026-12-10"),
-    "ctvnews.ca": ("", "anthropic-ai claude-web", False, "2026-12-10"),
-    "dailytrust.com": ("Content-Signal ai-train=no", "anthropic-ai claude-web claudebot", True, "2026-12-10"),
-    "dawn.com": ("__usage_ai-training: Disallow: /", "anthropic-ai claudebot", False, "2026-12-10"),
-    "dw.com": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
-    "economist.com": ("", "anthropic-ai claude-searchbot claude-user claude-web claudebot", False, "2026-12-10"),
-    "ekathimerini.com": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
-    "english.ahram.org.eg": ("Content-Signal ai-train=no", "anthropic-ai claude-web claudebot", True, "2026-12-10"),
-    "english.elpais.com": ("", "claude-searchbot claude-user claudebot", False, "2026-12-10"),
-    "foxnews.com": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
-    "france24.com": ("", "anthropic-ai claude-searchbot claude-user claude-web claudebot", False, "2026-12-10"),
-    "ft.com": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
-    "guardian.ng": ("", "anthropic-ai claudebot", False, "2026-12-10"),
-    "hongkongfp.com": ("__usage_ai-training: Disallow: /", "claude-searchbot claude-user claudebot", False, "2026-12-10"),
-    "indianexpress.com": ("", "anthropic-ai claude-searchbot claude-user claude-web claudebot", False, "2026-12-10"),
-    "iol.co.za": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
-    "journa.host": ("Content-Signal ai-train=no", "anthropic-ai claude-web claudebot", True, "2026-12-10"),
-    "khaleejtimes.com": ("", "anthropic-ai claudebot", False, "2026-12-10"),
-    "latimes.com": ("", "claudebot", False, "2026-12-10"),
-    "libyaobserver.ly": ("Content-Signal ai-train=no", "anthropic-ai claude-web claudebot", True, "2026-12-10"),
-    "mastodon.online": ("", "anthropic-ai claudebot", False, "2026-12-10"),
-    "mastodon.social": ("", "anthropic-ai claudebot", False, "2026-12-10"),
-    "monitor.co.ug": ("Content-Signal ai-train=no", "anthropic-ai claude-user claude-web claudebot", True, "2026-12-10"),
-    "motherjones.com": ("", "anthropic-ai claudebot", False, "2026-12-10"),
-    "mstdn.social": ("", "anthropic-ai claudebot", False, "2026-12-10"),
-    "myjoyonline.com": ("", "claudebot", False, "2026-12-10"),
-    "nation.africa": ("Content-Signal ai-train=no", "anthropic-ai claude-user claude-web claudebot", True, "2026-12-10"),
-    "nationalpost.com": ("RSL licence https://common-assets.gprod.postmedia.digital/assets/postmedia-network-license.xml and __usage_ai-training: Disallow: /", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
-    "nationalreview.com": ("Content-Signal ai-train=no", "anthropic-ai claude-web claudebot", True, "2026-12-10"),
-    "nbcnews.com": ("", "anthropic-ai claude-searchbot claude-user claude-web claudebot", False, "2026-12-10"),
-    "news24.com": ("", "anthropic-ai claude-searchbot claude-user claude-web claudebot", False, "2026-12-10"),
-    "newsweek.com": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
-    "nypost.com": ("", "anthropic-ai claude-searchbot claude-user claude-web claudebot", False, "2026-12-10"),
-    "nytimes.com": ("", "anthropic-ai claude-searchbot claude-user claude-web claudebot", False, "2026-12-10"),
-    "nzherald.co.nz": ("", "anthropic-ai claude-searchbot claude-user claude-web claudebot", False, "2026-12-10"),
-    "politico.eu": ("", "anthropic-ai claude-searchbot claude-user claude-web claudebot", False, "2026-12-10"),
-    "rappler.com": ("", "anthropic-ai claude-searchbot claude-user claude-web claudebot", False, "2026-12-10"),
-    "rfi.fr": ("", "anthropic-ai claude-searchbot claude-user claude-web claudebot", False, "2026-12-10"),
-    "rnz.co.nz": ("", "anthropic-ai claude-searchbot claude-web claudebot", False, "2026-12-10"),
-    "rte.ie": ("__usage_ai-training: Disallow: /", "claudebot", False, "2026-12-10"),
-    "smh.com.au": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
-    "stabroeknews.com": ("Content-Signal ai-train=no", "anthropic-ai claude-web claudebot", True, "2026-12-10"),
-    "stuff.co.nz": ("__usage_ai-training: Disallow: /", "claudebot", False, "2026-12-10"),
-    "swissinfo.ch": ("", "claudebot", False, "2026-12-10"),
-    "taipeitimes.com": ("", "anthropic-ai claudebot", False, "2026-12-10"),
-    "telegraph.co.uk": ("", "anthropic-ai claude-searchbot claude-user claude-web claudebot", False, "2026-12-10"),
-    "theafricareport.com": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
-    "theage.com.au": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
-    "theatlantic.com": ("Content-Signal ai-train=no, ai-input=no", "anthropic-ai claude-searchbot claude-user claude-web claudebot", False, "2026-12-10"),
-    "thecable.ng": ("Content-Signal ai-train=no", "anthropic-ai claude-web claudebot", True, "2026-12-10"),
-    "theglobeandmail.com": ("", "anthropic-ai claude-searchbot claude-user claude-web claudebot", False, "2026-12-10"),
-    "thegrio.com": ("", "claudebot", False, "2026-12-10"),
-    "theguardian.com": ("RSL licence https://theguardian.com/license.xml", "anthropic-ai claude-searchbot claude-user claudebot", False, "2026-12-10"),
-    "thehill.com": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
-    "thehindu.com": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
-    "thelocal.se": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
-    "themoscowtimes.com": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
-    "timeslive.co.za": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
-    "usatoday.com": ("", "anthropic-ai claude-searchbot claude-user claude-web claudebot", False, "2026-12-10"),
-    "vox.com": ("", "anthropic-ai claude-searchbot claude-user claude-web claudebot", False, "2026-12-10"),
-    "washingtonpost.com": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
-    "yle.fi": ("", "anthropic-ai claude-web claudebot", False, "2026-12-10"),
-    # Read from the outside audit of 6 December 2026: these files refused the read of 10 December
-    "cbc.ca": ("", "anthropic-ai claude-web", False, "2026-12-06"),
-    "haaretz.com": ("", "anthropic-ai claude-searchbot claude-user claudebot", False, "2026-12-06"),
-    "news.sky.com": ("", "anthropic-ai claudebot", False, "2026-12-06"),
-    "npr.org": ("", "anthropic-ai claude-searchbot claude-user claudebot", False, "2026-12-06"),
-    "politico.com": ("", "anthropic-ai claude-searchbot claude-user claudebot", False, "2026-12-06"),
-}
+# What each known outlet's and Mastodon server's robots.txt said about AI use when it was last read: the
+# lines that say no to AI use, the Claude user agents it blocks from the whole site, whether it asks for
+# reference-only use, and the date of the read. They come from the robots_ columns of the outlet register.
+# Items from these sites stay out of what Claude reads (hold_reason). A run adds what its own reads find
+# (robots_signals.json in the run folder). Read the files again when you update those columns.
+ROBOTS_SIGNALS = {d: (r["robots_ai"].strip(), r["robots_claude"].strip(), r["robots_reference"].strip() == "yes",
+                      r["robots_date"].strip()) for d, r in _POLICY.items() if r["robots_date"].strip()}
 
 
 def outlet_signals(domain: str, data=None) -> dict:
@@ -2032,17 +1981,17 @@ def terms_entry(domain: str) -> dict | None:
 HOLD_KINDS = ("blocked", "terms", "robots", "publication", "claude", "unknown", "mastodon")
 HOLD_TEXT = {"blocked": "its source is on the blocked list", "terms": "its terms forbid AI use",
              "robots": "its robots.txt says no to AI use",
-             "unknown": "nobody has recorded what its terms say about AI use (ai_use is unknown in the terms register)",
+             "unknown": "nobody has recorded what its terms say about AI use (ai_use is unknown in the outlet register)",
              "claude": "its robots.txt blocks Claude by name", "mastodon": "Mastodon servers ask that posts not be used for AI",
              "publication": "the publication_rule of its sources.csv row says counts only or no publication"}
 
 
 def hold_reason(domain: str, platform: str = "", data=None, include=()) -> str:
     """Why an item stays out of what Claude reads, as one of HOLD_KINDS, or '' when it may be read.
-    - terms: the terms register says ai_use=forbidden
+    - terms: the outlet register says ai_use=forbidden
     - robots: robots.txt says no to AI use (Content-Signal, Content-Usage, __usage_ai-training or an RSL licence)
     - claude: robots.txt blocks a Claude user agent from the whole site. digest --include-claude-blocked reads them
-    - unknown: a news or blog item from a site whose terms register row says ai_use=unknown, or that has no row.
+    - unknown: a news or blog item from a site whose outlet register row says ai_use=unknown, or that has no row.
       Nobody has checked what its terms say about AI use. digest --include-unknown-ai reads them. Social posts
       come through official APIs and are not held for this
     - mastodon: every Mastodon post. Several servers say in robots.txt that posts are not for AI. digest
@@ -2110,7 +2059,7 @@ def unknown_ai_text(u: dict, command: str = "digest --include-unknown-ai") -> st
             + (f"Only {u['news_readable']:,} of {u['news_total']:,} news and blog items were" if u["news_readable"]
                else f"None of the {u['news_total']:,} news and blog items was")
             + f" left to read. The held items still "
-            f"count in the figures. To include them, read the outlets' terms and set ai_use in the terms register, "
+            f"count in the figures. To include them, read the outlets' terms and set ai_use in the outlet register, "
             f"or run {command}.")
 
 
@@ -2124,10 +2073,10 @@ MODEL_SKIP_TEXT = {"blocked": "their source is on the blocked list", "terms": "t
 
 def model_skip(df: pd.DataFrame, data=None, include_unknown: bool = False) -> pd.Series:
     """Why an item stays out of the sentiment, emotion, stance, topic and entity models, or '' when it goes in.
-    - terms: the terms register says ai_use=forbidden
+    - terms: the outlet register says ai_use=forbidden
     - robots: the site's robots.txt says no to AI use (Content-Signal, Content-Usage, __usage_ai-training or an
       RSL licence), as recorded in ROBOTS_SIGNALS or by this run (robots_signals.json)
-    - unknown: a news or blog item whose outlet's ai_use is unknown or has no terms register row, unless
+    - unknown: a news or blog item whose outlet's ai_use is unknown or has no outlet register row, unless
       include_unknown (analyze --include-unknown-ai)
     - youtube: a YouTube item, unless sources.csv approves youtube-metrics
     Skipped items still count everywhere else."""
@@ -2273,84 +2222,12 @@ class Sitemaps(Collector):
         return self._collect("user", handle, since, until, limit, filter_query=False)
 
 
-# English-language news outlets by country. The `news` source reads each one's public sitemaps and
-# RSS feeds (no key, no login). Sites change their addresses, block automated readers or go behind a
+# English-language news outlets by country: the rows of the outlet register with a builtin_order, in that
+# order. The `news` source reads each one's public sitemaps and RSS feeds (no key, no login). Sites change their addresses, block automated readers or go behind a
 # paywall, so some will fail in any run, and access_report.md lists them with the reason. Add any
 # other site with --site DOMAIN.
-WORLD_NEWS = [
-    # Africa
-    ("ghanaweb.com", "GhanaWeb", "Ghana"), ("3news.com", "TV3 News (3news)", "Ghana"), ("myjoyonline.com", "MyJoyOnline", "Ghana"),
-    ("citinewsroom.com", "Citi Newsroom", "Ghana"), ("graphic.com.gh", "Graphic Online", "Ghana"),
-    ("modernghana.com", "Modern Ghana", "Ghana"), ("gna.org.gh", "Ghana News Agency", "Ghana"),
-    ("punchng.com", "Punch", "Nigeria"), ("premiumtimesng.com", "Premium Times", "Nigeria"), ("vanguardngr.com", "Vanguard", "Nigeria"),
-    ("guardian.ng", "The Guardian Nigeria", "Nigeria"), ("channelstv.com", "Channels TV", "Nigeria"), ("thecable.ng", "TheCable", "Nigeria"),
-    ("dailytrust.com", "Daily Trust", "Nigeria"), ("nation.africa", "Nation", "Kenya"), ("standardmedia.co.ke", "The Standard", "Kenya"),
-    ("the-star.co.ke", "The Star", "Kenya"), ("monitor.co.ug", "Daily Monitor", "Uganda"), ("newvision.co.ug", "New Vision", "Uganda"),
-    ("thecitizen.co.tz", "The Citizen", "Tanzania"), ("newtimes.co.rw", "The New Times", "Rwanda"),
-    ("news24.com", "News24", "South Africa"), ("dailymaverick.co.za", "Daily Maverick", "South Africa"), ("iol.co.za", "IOL", "South Africa"),
-    ("timeslive.co.za", "TimesLIVE", "South Africa"), ("mg.co.za", "Mail & Guardian", "South Africa"),
-    ("heraldonline.co.zw", "The Herald", "Zimbabwe"), ("newsday.co.zw", "NewsDay", "Zimbabwe"), ("lusakatimes.com", "Lusaka Times", "Zambia"),
-    ("nyasatimes.com", "Nyasa Times", "Malawi"), ("mmegi.bw", "Mmegi", "Botswana"), ("namibian.com.na", "The Namibian", "Namibia"),
-    ("thepoint.gm", "The Point", "Gambia"), ("awokonewspaper.sl", "Awoko", "Sierra Leone"),
-    ("frontpageafricaonline.com", "FrontPage Africa", "Liberia"), ("addisstandard.com", "Addis Standard", "Ethiopia"),
-    ("egyptindependent.com", "Egypt Independent", "Egypt"), ("english.ahram.org.eg", "Ahram Online", "Egypt"),
-    ("moroccoworldnews.com", "Morocco World News", "Morocco"), ("libyaobserver.ly", "Libya Observer", "Libya"),
-    ("sudantribune.com", "Sudan Tribune", "Sudan"), ("allafrica.com", "AllAfrica", "Africa (regional)"),
-    ("theafricareport.com", "The Africa Report", "Africa (regional)"),
-    # Americas
-    ("apnews.com", "Associated Press", "United States"), ("nytimes.com", "The New York Times", "United States"),
-    ("washingtonpost.com", "The Washington Post", "United States"), ("usatoday.com", "USA Today", "United States"),
-    ("latimes.com", "Los Angeles Times", "United States"), ("cnn.com", "CNN", "United States"), ("foxnews.com", "Fox News", "United States"),
-    ("nbcnews.com", "NBC News", "United States"), ("cbsnews.com", "CBS News", "United States"), ("abcnews.go.com", "ABC News", "United States"),
-    ("npr.org", "NPR", "United States"), ("politico.com", "Politico", "United States"),
-    ("thehill.com", "The Hill", "United States"), ("axios.com", "Axios", "United States"), ("newsweek.com", "Newsweek", "United States"),
-    ("time.com", "TIME", "United States"), ("theatlantic.com", "The Atlantic", "United States"), ("propublica.org", "ProPublica", "United States"),
-    ("nationalreview.com", "National Review", "United States"), ("motherjones.com", "Mother Jones", "United States"),
-    ("theroot.com", "The Root", "United States"), ("thegrio.com", "theGrio", "United States"), ("washingtontimes.com", "The Washington Times", "United States"),
-    ("nypost.com", "New York Post", "United States"), ("vox.com", "Vox", "United States"), ("reuters.com", "Reuters", "International"),
-    ("cbc.ca", "CBC News", "Canada"), ("globalnews.ca", "Global News", "Canada"), ("ctvnews.ca", "CTV News", "Canada"),
-    ("theglobeandmail.com", "The Globe and Mail", "Canada"), ("nationalpost.com", "National Post", "Canada"),
-    ("jamaica-gleaner.com", "The Gleaner", "Jamaica"), ("jamaicaobserver.com", "Jamaica Observer", "Jamaica"),
-    ("guardian.co.tt", "Trinidad Guardian", "Trinidad and Tobago"),
-    ("nationnews.com", "Nation News", "Barbados"), ("tribune242.com", "The Tribune", "Bahamas"), ("stabroeknews.com", "Stabroek News", "Guyana"),
-    ("batimes.com.ar", "Buenos Aires Times", "Argentina"), ("mexiconewsdaily.com", "Mexico News Daily", "Mexico"),
-    ("ticotimes.net", "The Tico Times", "Costa Rica"), ("riotimesonline.com", "The Rio Times", "Brazil"),
-    # Europe
-    ("bbc.co.uk", "BBC News", "United Kingdom"), ("bbc.com", "BBC News", "United Kingdom"), ("theguardian.com", "The Guardian", "United Kingdom"),
-    ("independent.co.uk", "The Independent", "United Kingdom"), ("news.sky.com", "Sky News", "United Kingdom"),
-    ("telegraph.co.uk", "The Telegraph", "United Kingdom"), ("thetimes.co.uk", "The Times", "United Kingdom"),
-    ("ft.com", "Financial Times", "United Kingdom"), ("economist.com", "The Economist", "United Kingdom"),
-    ("irishtimes.com", "The Irish Times", "Ireland"), ("rte.ie", "RTE News", "Ireland"), ("thejournal.ie", "TheJournal.ie", "Ireland"),
-    ("dw.com", "DW", "Germany"), ("france24.com", "France 24", "France"), ("rfi.fr", "RFI", "France"), ("euronews.com", "Euronews", "Europe (regional)"),
-    ("politico.eu", "Politico Europe", "Europe (regional)"), ("thelocal.se", "The Local", "Sweden"), ("swissinfo.ch", "Swissinfo", "Switzerland"),
-    ("dutchnews.nl", "DutchNews", "Netherlands"), ("brusselstimes.com", "The Brussels Times", "Belgium"),
-    ("ansa.it", "ANSA English", "Italy"), ("english.elpais.com", "El Pais English", "Spain"), ("theportugalnews.com", "The Portugal News", "Portugal"),
-    ("ekathimerini.com", "Kathimerini", "Greece"), ("notesfrompoland.com", "Notes from Poland", "Poland"),
-    ("kyivindependent.com", "The Kyiv Independent", "Ukraine"), ("themoscowtimes.com", "The Moscow Times", "Russia"),
-    ("dailysabah.com", "Daily Sabah", "Turkey"), ("hurriyetdailynews.com", "Hurriyet Daily News", "Turkey"),
-    ("yle.fi", "Yle News", "Finland"), ("icelandreview.com", "Iceland Review", "Iceland"),
-    # Middle East
-    ("aljazeera.com", "Al Jazeera", "Qatar"), ("thenationalnews.com", "The National", "United Arab Emirates"),
-    ("gulfnews.com", "Gulf News", "United Arab Emirates"), ("khaleejtimes.com", "Khaleej Times", "United Arab Emirates"),
-    ("arabnews.com", "Arab News", "Saudi Arabia"), ("timesofisrael.com", "The Times of Israel", "Israel"), ("haaretz.com", "Haaretz", "Israel"),
-    ("jpost.com", "The Jerusalem Post", "Israel"), ("jordantimes.com", "The Jordan Times", "Jordan"), ("lorientlejour.com", "L'Orient Today", "Lebanon"),
-    ("middleeasteye.net", "Middle East Eye", "Middle East (regional)"), ("tehrantimes.com", "Tehran Times", "Iran"),
-    # Asia and Pacific
-    ("thehindu.com", "The Hindu", "India"), ("indianexpress.com", "The Indian Express", "India"), ("hindustantimes.com", "Hindustan Times", "India"),
-    ("timesofindia.indiatimes.com", "The Times of India", "India"), ("ndtv.com", "NDTV", "India"), ("scroll.in", "Scroll", "India"),
-    ("dawn.com", "Dawn", "Pakistan"), ("tribune.com.pk", "The Express Tribune", "Pakistan"), ("thedailystar.net", "The Daily Star", "Bangladesh"),
-    ("kathmandupost.com", "The Kathmandu Post", "Nepal"), ("dailymirror.lk", "Daily Mirror", "Sri Lanka"),
-    ("straitstimes.com", "The Straits Times", "Singapore"), ("channelnewsasia.com", "CNA", "Singapore"), ("thestar.com.my", "The Star", "Malaysia"),
-    ("malaymail.com", "Malay Mail", "Malaysia"), ("inquirer.net", "Philippine Daily Inquirer", "Philippines"), ("rappler.com", "Rappler", "Philippines"),
-    ("thejakartapost.com", "The Jakarta Post", "Indonesia"), ("bangkokpost.com", "Bangkok Post", "Thailand"),
-    ("vnexpress.net", "VnExpress International", "Vietnam"), ("japantimes.co.jp", "The Japan Times", "Japan"), ("japantoday.com", "Japan Today", "Japan"),
-    ("koreaherald.com", "The Korea Herald", "South Korea"), ("koreatimes.co.kr", "The Korea Times", "South Korea"),
-    ("scmp.com", "South China Morning Post", "Hong Kong"), ("hongkongfp.com", "Hong Kong Free Press", "Hong Kong"),
-    ("chinadaily.com.cn", "China Daily", "China"), ("globaltimes.cn", "Global Times", "China"), ("taipeitimes.com", "Taipei Times", "Taiwan"),
-    ("abc.net.au", "ABC News", "Australia"), ("smh.com.au", "The Sydney Morning Herald", "Australia"), ("theage.com.au", "The Age", "Australia"),
-    ("rnz.co.nz", "RNZ", "New Zealand"), ("nzherald.co.nz", "NZ Herald", "New Zealand"), ("stuff.co.nz", "Stuff", "New Zealand"),
-    ("fijitimes.com.fj", "The Fiji Times", "Fiji"), ("postcourier.com.pg", "Post-Courier", "Papua New Guinea"),
-]
+WORLD_NEWS = [(d, r["outlet"], r["country"]) for d, r in
+              sorted(((d, r) for d, r in _POLICY.items() if r["builtin_order"].strip()), key=lambda x: int(x[1]["builtin_order"]))]
 NEWS_INFO = {d: {"name": n, "country": c} for d, n, c in WORLD_NEWS}
 
 
@@ -3238,7 +3115,7 @@ def flow_edges(g, top=40) -> list[dict]:
 
 NEWS_PLATFORMS = {"news", "nytimes", "guardian", "gdelt"}
 SOCIAL_PLATFORMS = {"bluesky", "mastodon", "youtube", "reddit", "threads", "instagram"}
-# the terms register domain of a platform, for an item that has no url left (allowed_fields)
+# the outlet register domain of a platform, for an item that has no url left (allowed_fields)
 PLATFORM_DOMAINS = {"bluesky": "bsky.app", "reddit": "reddit.com", "youtube": "youtube.com", "threads": "threads.com",
                     "instagram": "instagram.com", "guardian": "theguardian.com", "nytimes": "nytimes.com"}
 
@@ -5830,9 +5707,9 @@ def approval(reg: dict | None, key: str) -> tuple[bool, str]:
     if dom and kind in ("site", "fulltext", "video") and (terms_entry(dom) or {}).get("verdict", "unreviewed") == "unreviewed":
         url = str(row.get("terms_url", "")).strip()
         if not re.fullmatch(r"https://\S+", url):
-            return False, (f"{dom} is unreviewed in the terms register, so the approval of {key} needs terms_url set to the "
+            return False, (f"{dom} is unreviewed in the outlet register, so the approval of {key} needs terms_url set to the "
                            "terms page you read (https://...). Better still, record the verdict and clause in "
-                           "references/terms_register.csv")
+                           "references/policy/outlets.csv")
     return True, ""
 
 
@@ -6110,9 +5987,9 @@ def _registry_row(source: str) -> dict:
         if entry and entry.get("verdict") not in ("", "unreviewed"):
             row["terms_url"] = entry["terms_url"]
             if row.get("decision") != "blocked":
-                row["notes"] += f" Terms register ({entry['date_read']}): {entry['verdict']}. {entry['clause']}."
+                row["notes"] += f" Outlet register ({entry['date_read']}): {entry['verdict']}. {entry['clause']}."
         elif row.get("decision") != "blocked":
-            row["notes"] += " Its terms are not in references/terms_register.csv yet. Read them before approving."
+            row["notes"] += " Its terms are not in references/policy/outlets.csv yet. Read them before approving."
         if entry and entry.get("ai_use") == "forbidden":
             row["notes"] += " Its terms forbid AI use, so its items stay out of the reading packet."
     if source in RESTRICTED:
@@ -7792,7 +7669,7 @@ def _selftest_policy(tmp: Path):
     assert model_skip(sk, mdir, include_unknown=True).tolist() == ["terms", "", "", "robots"]
     kb = pd.DataFrame({"url": ["https://www.khaleejtimes.com/a", "https://www.thehindu.com/b"], "platform": ["news", "news"]})
     assert model_skip(kb).tolist() == ["unknown", ""], "a Claude-blocked outlet is scored unless its AI use is unknown"
-    # the social API rows of the terms register
+    # the social API rows of the outlet register
     assert terms_entry("www.reddit.com")["ai_use"] == "forbidden" and site_rule("https://oauth.reddit.com/x")[1] == "api"
     assert terms_entry("public.api.bsky.app")["ai_use"] == "allowed" and terms_entry("bsky.social")["verdict"] == "api"
     assert terms_entry("www.googleapis.com")["verdict"] == "api" and terms_entry("content.guardianapis.com")["ai_use"] == "forbidden"
@@ -7802,13 +7679,24 @@ def _selftest_policy(tmp: Path):
     assert hold_reasons(rd).tolist() == ["terms", ""], "Reddit's Data API terms forbid AI training"
     # a register row with an unquoted comma has 11 columns and is refused
     bad = tmp / "bad_register.csv"
-    bad.write_text(",".join(POLICY_COLUMNS) + "\nx.example,X,,blocked,unknown,https://x.example/t,2026-12-01,"
-                   "one clause, with a comma,someone,a reason\n", encoding="utf-8")
+    good_row = "x.example,X,,blocked,unknown,https://x.example/t,2026-12-01,one clause,someone,a reason,,,,,"
+    bad.write_text(",".join(POLICY_COLUMNS) + "\n" + good_row.replace("one clause", "one clause, with a comma") + "\n", encoding="utf-8")
     try:
         load_policy(bad)
-        raise AssertionError("an 11-column row must be refused")
+        raise AssertionError("a row with one column too many must be refused")
     except ValueError as e:
-        assert "11 columns, not 10" in str(e), e
+        assert f"{len(POLICY_COLUMNS) + 1} columns, not {len(POLICY_COLUMNS)}" in str(e), e
+    base = good_row.rsplit(",", 5)[0]          # the ten columns before builtin_order
+    for extra, why in ((",,,,no,", "robots_date"), (",,,,,2026-12-01", "yes or no"), (",0,,,,", "whole number"),
+                       (",,,ClaudeBot,yes,2026-12-01", "lower case")):
+        row = base + extra
+        bad.write_text(",".join(POLICY_COLUMNS) + "\n" + row + "\n", encoding="utf-8")
+        try:
+            load_policy(bad)
+            raise AssertionError(f"a bad row was accepted: {row}")
+        except ValueError as e:
+            assert why in str(e), (why, str(e))
+    assert ROBOTS_SIGNALS["3news.com"][2] and WORLD_NEWS[0][0] == "ghanaweb.com" and len(WORLD_NEWS) == len(NEWS_INFO)
     # allowed_fields and publication_rule are enforced
     assert parse_allowed_fields("headline, url, date")[0] == {"headline", "url", "date"}
     assert parse_allowed_fields("")[0] is None and "can't enforce" in parse_allowed_fields("headline, vibes")[1]
@@ -7877,7 +7765,7 @@ def _selftest_policy(tmp: Path):
     hh = [{"headline": "FT story", "links": [{"title": "FT story", "url": "https://www.ft.com/x"},
                                               {"title": "Same story elsewhere", "url": "https://x.example/y"}]},
           {"headline": "Only FT", "links": [{"title": "Only FT", "url": "https://www.ft.com/z"}]}]
-    assert readable_heads(hh) == [], "x.example has no terms register row, so its AI use is unknown"
+    assert readable_heads(hh) == [], "x.example has no outlet register row, so its AI use is unknown"
     rh = readable_heads(hh, include=("unknown",))
     assert len(rh) == 1 and rh[0]["headline"] == "Same story elsewhere" and len(rh[0]["links"]) == 1, rh
     assert deadline_warnings(["reddit"], date(2026, 12, 10)) and not deadline_warnings(["reddit"], date(2026, 9, 1))
@@ -8150,15 +8038,15 @@ def _selftest_limits(tmp: Path):
 
 
 def _selftest_optouts(tmp: Path):
-    """Terms register, AI-use flag, TDMRep, RSL licences, page opt-outs, the ethics gate and retention."""
+    """Outlet register, AI-use flag, TDMRep, RSL licences, page opt-outs, the ethics gate and retention."""
     global HTTP
     tmp.mkdir(parents=True, exist_ok=True)
-    # the terms register
+    # the outlet register
     assert terms_entry("apnews.com")["ai_use"] == "forbidden" and terms_entry("feeds.bbci.co.uk")["verdict"] == "blocked"
     assert terms_entry("heraldonline.co.zw")["verdict"] == "unreviewed" and terms_entry("example.org") is None
     gh = _registry_row("site:ghanaweb.com")
-    assert gh["terms_url"].startswith("https://www.ghanaweb.com/") and "Terms register (2026-12-11): headlines" in gh["notes"]
-    assert "not in references/terms_register.csv" in _registry_row("site:heraldonline.co.zw")["notes"]
+    assert gh["terms_url"].startswith("https://www.ghanaweb.com/") and "Outlet register (2026-12-11): headlines" in gh["notes"]
+    assert "not in references/policy/outlets.csv" in _registry_row("site:heraldonline.co.zw")["notes"]
     mix = pd.DataFrame({"url": ["https://apnews.com/article/x", "https://www.heraldonline.co.zw/a", "https://bsky.app/profile/a/post/1", ""],
                         "author_handle": ["", "", "a", "medium.com"], "platform": ["news", "news", "bluesky", "blogs"]})
     assert ai_barred_mask(mix).tolist() == [True, True, False, True], "heraldonline.co.zw: AI use not yet reviewed"
@@ -8826,7 +8714,7 @@ def _selftest_section_f(tmp: Path) -> None:
     assert "YYYY-MM-DD" in approval(reg, "gdelt")[1] and "future" in approval(reg, "bluesky")[1]
     assert "expired" in approval(reg, "site:old.example")[1] and approval(reg, "site:renewed.example")[0]
     assert "expires must" in approval(reg, "site:bad.example")[1]
-    # an outlet the terms register hasn't reviewed needs the terms page that was read
+    # an outlet the outlet register hasn't reviewed needs the terms page that was read
     reg["site:new.example"] = {**base, "date_checked": str(today), "terms_url": ""}
     assert not approval(reg, "site:new.example")[0] and "terms_url" in approval(reg, "site:new.example")[1]
     reg["site:new.example"]["terms_url"] = "https://new.example/terms"
@@ -8920,7 +8808,7 @@ def _selftest_section_f(tmp: Path) -> None:
 
     # the policy file itself: a bad row stops every request
     bad = tmp / "bad_policy.csv"
-    bad.write_text(",".join(POLICY_COLUMNS) + "\nx.example,X,,blocked,unknown,https://x.example/t,2026-01-01,c,r,\n")
+    bad.write_text(",".join(POLICY_COLUMNS) + "\nx.example,X,,blocked,unknown,https://x.example/t,2026-01-01,c,r,,,,,,\n")
     try:
         load_policy(bad)
         raise AssertionError("a blocked row without a reason was accepted")
