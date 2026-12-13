@@ -40,8 +40,8 @@ When a source needs a key or login that isn't set, the run skips it and carries 
 - `recheck` before publishing, to drop posts that were deleted since collection
 - `export`, which writes the only folder meant to be shared: the report and aggregate tables with small counts hidden
 - An ethics review recorded at setup (`init --ethics`), and a retention period that every command enforces when it runs. `purge --expired` applies it from a daily scheduled job, so a folder nobody opens is purged too
-- A terms register for the news outlets, and checks for machine-readable opt-outs (TDMRep, RSL licences, `noai` and `noindex`)
-- One policy file: the terms register also holds the blocked list, so the two can't disagree
+- A outlet register for the news outlets, and checks for machine-readable opt-outs (TDMRep, RSL licences, `noai` and `noindex`)
+- One policy file: the outlet register also holds the blocked list, so the two can't disagree
 - `policy-audit`, which lists every source's approval, expiry, retention and hosts without sending a request, and `policy-refresh`, which reads robots.txt and the terms pages again and records their dates and hashes
 - Provenance on each item (the collector, the approval behind it, when it expires, the publisher and the route), and approvals that expire after a year
 
@@ -212,7 +212,7 @@ titus-scraper/
 │   ├── scripts/
 │   │   └── titus_scraper.py   the tool, one Python file
 │   └── references/            protocol, sources, methods, validation, ethics
-├── tests/                     metadata, plugin file and terms register checks, and the offline self-test
+├── tests/                     metadata, plugin file and outlet register checks, and the offline self-test
 ├── .github/workflows/         tests on every push and pull request, and the release zip
 ├── requirements.txt           Python packages for pip
 ├── environment.yml            the same packages for conda

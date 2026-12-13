@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The outlet register moved to `references/policy/outlets.csv` (it was `references/terms_register.csv`) and now holds every fact about outlets and sites. Two tables came out of the script and into it: the built-in outlet list, as a `builtin_order` column, and what each site's robots.txt said about AI use, as the `robots_ai`, `robots_claude`, `robots_reference` and `robots_date` columns. The script checks the new columns when it starts, like the others. Nothing about what gets collected or held changed: a parity test checks every site's answers against those of 2.5.2.
+- The docs call it the outlet register. `test_terms_register.py` is now `test_policy_outlets.py`, and it also fails when a robots.txt read is more than a year old.
+
 ## 2.5.2 (12 December 2026)
 
 This release enforces the conditions written in `sources.csv`, adds dated terms rows for the social APIs, keeps outlets whose AI use is unknown out of the models, and makes each approval cover its exact host only. Any subdomain you read now needs its own approved row, for example `site:feeds.npr.org` for NPR's feed.
