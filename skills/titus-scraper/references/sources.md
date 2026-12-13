@@ -60,6 +60,20 @@ Besides what a crawler may fetch, a robots.txt file can say how the content may 
 
 `ROBOTS_SIGNALS` in the script holds what the files of the known outlets and Mastodon servers said when they were last read (10 December 2026, plus five files that refused that read, from the 6 December audit). Each run adds what its own reads find to `robots_signals.json` in the run folder, and `access_report.md` lists those sites. Mastodon posts also stay out of the packet unless `digest --include-mastodon`.
 
+## The platform rules
+
+`references/policy/platforms.json` holds the rules for each source rather than each site. The script checks the file when it starts. If it can't be read, or breaks its schema, every request is refused and nothing is approved until it is fixed. It has seven sections, and each keeps its own order:
+
+- `restricted`: the sources that need `approval_ref` in `sources.csv`, with the reason.
+- `preset_approvals`: the conditions `init --approve` writes for GDELT, Mastodon and Bluesky.
+- `api_hosts`: the hosts each API source may contact.
+- `closed`: the platforms the tool can't collect, with the reason.
+- `platform_domains`: the outlet register domain of each platform, used when an item has no link left.
+- `sources`: each source's docs, terms page and notes. In the notes, `{restricted}` stands for the source's text under `restricted`, so it is written once.
+- `outlet_feeds`: the feeds `--outlet` can name.
+
+Every restricted, preset and `api_hosts` source must also be under `sources`, and no closed platform may be. A change to this file changes what the tool may collect, so read the platform's current terms first.
+
 ## Restricted sources
 
 Restricted sources need one more column, `approval_ref`, and none of them is in the default list:

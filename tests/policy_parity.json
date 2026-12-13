@@ -574,6 +574,15 @@
   "x.example": "e20d2187a4f1d619",
   "yle.fi": "9d9bf0042a2a8ae4"
  },
+ "platforms": {
+  "API_HOSTS": "191f0443d25d0e6c",
+  "CLOSED": "d173b4cf05b7da69",
+  "OUTLET_FEEDS": "122673795ad807bc",
+  "PLATFORM_DOMAINS": "7c9b59d47b119648",
+  "PRESET_APPROVALS": "e5f2fa0f13055241",
+  "RESTRICTED": "868d3a114233b1a8",
+  "SOURCE_REGISTRY": "d31d57af97f4cef0"
+ },
  "site_rules": "2ac4a2a7df1a9842",
  "world_news": "50c8af87c2c9a82d"
 }
