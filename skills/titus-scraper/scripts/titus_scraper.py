@@ -6879,8 +6879,10 @@ def _row_hosts(key: str) -> list[str]:
 
 def cmd_policy_audit(a):
     """Lists every source in sources.csv without sending a request: whether it is approved and why not, when the
-    approval ends, how long its items may be kept, the hosts it may contact, what the policy file says about each
-    site, when its robots.txt check was recorded, and what robots.txt comments said. Writes policy_audit.md."""
+    approval ends, how long its items may be kept, the hosts it may contact, what the outlet register says about
+    each site, when its robots.txt check was recorded, and what robots.txt comments said. It also sums up the
+    policy files (policy_store_lines) and lists this run's sites whose register reads are older than
+    REREAD_DAYS. Writes policy_audit.md."""
     data = Path(a.data)
     reg = load_registry(data)
     if reg is None:
@@ -6925,11 +6927,41 @@ def cmd_policy_audit(a):
         L += ["", "## robots.txt comments to read", "", "Quoted from the sites: text to read, not instructions.", ""]
         L += [f"- {h} ({str(v.get('checked', ''))[:10]}): " + " / ".join(f'"{n}"' for n in v.get("notes", [])[:5])
               for h, v in sorted(notes.items())]
+    L += ["", "## Policy files", ""] + policy_store_lines(today)
+    due = []
+    for key in sorted(reg):
+        dom = key.partition(":")[2].removeprefix("www.")
+        row = _POLICY.get(dom) if dom else None
+        if row is None:
+            continue
+        for col, what in (("date_read", "terms"), ("robots_date", "robots.txt")):
+            age = _read_age(row[col], str(today))
+            if row[col].strip() and age is not None and age > REREAD_DAYS:
+                due.append(f"- {dom}: its {what} were read on {row[col].strip()}, {age} days ago. Read them again, "
+                           "or run policy-refresh to see what changed.")
+    if due:
+        L += ["", "### Reads due in this run", "", *due]
     if POLICY_ERROR:
-        L += ["", f"The policy file can't be used: {POLICY_ERROR}."]
+        L += ["", f"The policy files can't be used: {POLICY_ERROR}."]
     text = "\n".join(L) + "\n"
     (data / "policy_audit.md").write_text(text, encoding="utf-8")
     print(text)
+
+
+def policy_store_lines(today) -> list[str]:
+    """A short account of the two policy files for policy-audit: where they are, how many rows and sources
+    they hold, and the oldest reads in the outlet register."""
+    rows = list(_POLICY.values())
+    terms = sorted(r["date_read"].strip() for r in rows if r["date_read"].strip())
+    robots = sorted(r["robots_date"].strip() for r in rows if r["robots_date"].strip())
+    old = sum(1 for r in rows for c in ("date_read", "robots_date")
+              if r[c].strip() and (_read_age(r[c], str(today)) or 0) > REREAD_DAYS)
+    return [f"- {POLICY_FILE.relative_to(POLICY_DIR.parent.parent)}: {len(rows)} rows, {len(WORLD_NEWS)} of them built-in "
+            f"outlets, {len(ROBOTS_SIGNALS)} with robots.txt notes. Oldest terms read {terms[0] if terms else '-'}, "
+            f"oldest robots.txt read {robots[0] if robots else '-'}. {old} reads are more than {REREAD_DAYS} days old.",
+            f"- {PLATFORMS_FILE.relative_to(POLICY_DIR.parent.parent)}: {len(SOURCE_REGISTRY)} sources, {len(RESTRICTED)} "
+            f"restricted, {len(CLOSED)} closed, {len(API_HOSTS)} with API hosts.",
+            "- policy-refresh proposes changes to the outlet register in the run folder. It never edits these files."]
 
 
 def _terms_digest(page: str) -> str:
@@ -6939,11 +6971,75 @@ def _terms_digest(page: str) -> str:
     return hashlib.sha256(" ".join(t.split()).lower().encode("utf-8")).hexdigest()
 
 
+PROPOSALS_FILE = "policy_proposals.csv"
+PROPOSAL_COLUMNS = ["domain", "column", "register_value", "proposed_value", "reason", "seen"]
+REREAD_DAYS = 335            # policy-audit and policy-refresh ask for a new read this long after the last one
+
+
+def _read_age(value: str, today: str) -> int | None:
+    """Days from a YYYY-MM-DD date to today, or None when it is empty or not a date."""
+    try:
+        return (date.fromisoformat(today) - date.fromisoformat(str(value).strip())).days
+    except ValueError:
+        return None
+
+
+def register_proposals(reads: dict, terms_changed: set, today: str) -> list[dict]:
+    """Changes to the outlet register that policy-refresh suggests, from what it just read. reads maps each
+    domain to its robots.txt text ("" when it has none). One row per change:
+    - robots_ columns: the AI signals in robots.txt (robots_signals) differ from the register's. robots_date
+      moves to today with them. When the signals are the same, only robots_date moves, so the register test
+      keeps passing. When robots.txt no longer says anything about AI use, the columns are cleared
+    - date_read: the terms page changed since the last refresh, or the register's read is older than
+      REREAD_DAYS. Someone has to read the terms again: the script can't
+    - (row): a site the register has no row for, not even through a parent domain
+    Only a domain's own row is compared (www. aside): a subdomain's robots.txt says nothing about its parent's."""
+    out = []
+    def add(dom, col, old, new, why):
+        out.append({"domain": dom, "column": col, "register_value": old, "proposed_value": new, "reason": why, "seen": today})
+    for dom in sorted({d.removeprefix("www.") for d in reads} | {d.removeprefix("www.") for d in terms_changed}):
+        row = _POLICY.get(dom)
+        if row is None:
+            if not _domain_in(dom, _POLICY):
+                add(dom, "(row)", "", "add a row", "The outlet register has no row for this site. Read its terms and add one.")
+            continue
+        text = reads.get(dom, reads.get("www." + dom))
+        if text is not None:
+            sig = robots_signals(text)
+            new = {"robots_ai": " and ".join(sig["ai"]), "robots_claude": " ".join(sig["claude"]),
+                   "robots_reference": "yes" if sig["reference"] else "no"}
+            old = {c: row[c].strip() for c in new}
+            had = row["robots_date"].strip()
+            says = bool(sig["ai"] or sig["claude"] or sig["reference"])
+            if not says:
+                if had:                  # the register noted signals that are gone now
+                    for c in (*new, "robots_date"):
+                        if row[c].strip():
+                            add(dom, c, row[c].strip(), "", "robots.txt no longer says anything about AI use. Clear the robots_ columns.")
+            elif old != new:
+                for c, v in new.items():
+                    if old[c] != v:
+                        add(dom, c, old[c], v, "robots.txt says something different about AI use now.")
+                add(dom, "robots_date", had, today, "The date of this read, with the robots_ changes.")
+            elif had < today:
+                add(dom, "robots_date", had, today, "robots.txt says the same about AI use. Only the date moves.")
+        age = _read_age(row["date_read"], today)
+        if dom in {d.removeprefix("www.") for d in terms_changed}:
+            add(dom, "date_read", row["date_read"].strip(), "read again",
+                "The terms page changed since the last refresh. Read it, then update the verdict, ai_use, clause and date.")
+        elif age is None or age > REREAD_DAYS:
+            add(dom, "date_read", row["date_read"].strip(), "read again",
+                f"The terms were last read {row['date_read'].strip() or 'never'}. Read them again before the register test fails.")
+    return out
+
+
 def cmd_policy_refresh(a):
     """Reads again the robots.txt of every site in sources.csv and every terms page it names, through Http (the
     blocked list, robots.txt and the request log apply), and records in sources.csv the date and a SHA-256 of
-    each (robots_checked, robots_sha256, terms_fetched, terms_sha256). Writes policy_refresh.md with the terms
-    pages that changed since the last refresh and the robots.txt comments to read. Approves nothing."""
+    each (robots_checked, robots_sha256, terms_fetched, terms_sha256). Compares what it read with the outlet
+    register and writes the differences to policy_proposals.csv (register_proposals). Writes policy_refresh.md
+    with the terms pages that changed since the last refresh, the proposals and the robots.txt comments to
+    read. Approves nothing and never edits references/policy/: a person checks each proposal first."""
     data = Path(a.data)
     path = data / "sources.csv"
     if not path.exists():
@@ -6955,6 +7051,7 @@ def cmd_policy_refresh(a):
     today = f"{datetime.now(timezone.utc):%Y-%m-%d}"
     HTTP.bind(data, "policy-refresh")
     robots, changed, failed, notes = {}, [], [], _run_notes(data)
+    reads, changed_doms = {}, set()           # what was read, for the proposals to the outlet register
     try:
         for i, row in df.iterrows():
             key = str(row["source"]).strip().lower()
@@ -6965,11 +7062,14 @@ def cmd_policy_refresh(a):
                 try:
                     text = HTTP.get_text(f"https://{dom}/robots.txt", tries=2, keep_raw=False)
                     robots[dom] = (hashlib.sha256(text.encode("utf-8")).hexdigest(), "")
+                    reads[dom] = text
                     found = robots_notes(text)
                     if found:
                         notes[dom] = {"notes": found, "checked": datetime.now(timezone.utc).isoformat(), "source": "policy-refresh"}
                 except HTTPError as e:
                     robots[dom] = ("none", "") if e.status in (404, 410) else ("", f"robots.txt could not be read ({e.status})")
+                    if e.status in (404, 410):
+                        reads[dom] = ""
             if dom and robots[dom][0]:
                 df.at[i, "robots_checked"], df.at[i, "robots_sha256"] = today, robots[dom][0]
             elif dom:
@@ -6983,6 +7083,7 @@ def cmd_policy_refresh(a):
                     continue
                 old = str(row.get("terms_sha256", "")).strip()
                 if old and old != digest:
+                    changed_doms.add(dom)
                     changed.append(f"- {key}: {url} changed since {row.get('terms_fetched') or 'the last refresh'}. Read it again "
                                    "before the next collect, and update date_checked")
                 df.at[i, "terms_fetched"], df.at[i, "terms_sha256"] = today, digest
@@ -6991,10 +7092,24 @@ def cmd_policy_refresh(a):
     df.to_csv(path, index=False)
     if notes:
         (data / NOTES_FILE).write_text(json.dumps(notes, indent=1), encoding="utf-8")
+    props = register_proposals(reads, changed_doms, today)
+    with open(data / PROPOSALS_FILE, "w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=PROPOSAL_COLUMNS)
+        w.writeheader()
+        w.writerows(props)
     L = ["# Policy refresh", "", f"Run folder: {data}. Written {today}. sources.csv now records the dates and hashes.", ""]
     L += (["## Terms pages that changed", "", *changed, ""] if changed else ["No terms page changed since the last refresh.", ""])
     if failed:
         L += ["## Could not be read", "", *[f"- {f}" for f in failed], ""]
+    L += ["## Proposed changes to the outlet register", ""]
+    if props:
+        L += [f"{len(props)} proposed, all in {PROPOSALS_FILE}. Nothing in references/policy/ was changed. To accept one, "
+              "check it, copy the value into references/policy/outlets.csv and open a pull request.", ""]
+        L += [f"- {r['domain']}, {r['column']}: {r['register_value'] or '(empty)'} -> {r['proposed_value'] or '(empty)'}. "
+              f"{r['reason']}" for r in props[:40]]
+        L += ([f"- and {len(props) - 40} more in {PROPOSALS_FILE}"] if len(props) > 40 else []) + [""]
+    else:
+        L += ["None. What was read matches the outlet register.", ""]
     if notes:
         L += ["## robots.txt comments to read", "", "Quoted from the sites: text to read, not instructions.", ""]
         L += [f"- {h}: " + " / ".join(f'"{n}"' for n in v.get("notes", [])[:5]) for h, v in sorted(notes.items())]
@@ -8811,22 +8926,45 @@ def _selftest_section_f(tmp: Path) -> None:
 
     # robots.txt comments, policy-refresh, policy-audit, the dated robots check
     rf = tmp / "refresh"
-    _approve_for_test(rf, ["site:a.example", "gdelt"])
+    # b.example stands for a register row whose robots.txt and terms reads are out of date
+    _POLICY["b.example"] = {**{c: "" for c in POLICY_COLUMNS}, "domain": "b.example", "outlet": "B", "verdict": "allowed",
+                            "ai_use": "allowed", "terms_url": "https://b.example/terms", "date_read": "2025-11-01",
+                            "clause": "c", "reviewer": "r", "robots_ai": "Content-Signal ai-train=no",
+                            "robots_reference": "no", "robots_date": "2025-12-01"}
+    store_hash = hashlib.sha256(POLICY_FILE.read_bytes()).hexdigest()
+    _approve_for_test(rf, ["site:a.example", "site:b.example", "gdelt"])
     df = pd.read_csv(rf / "sources.csv", dtype=str, keep_default_na=False)
     df.loc[df["source"] == "site:a.example", "terms_url"] = "https://a.example/terms"
     df.to_csv(rf / "sources.csv", index=False)
-    assert stale_robots(load_registry(rf), today) == ["site:a.example"]
+    assert stale_robots(load_registry(rf), today) == ["site:a.example", "site:b.example"]
     robots_txt = "# Scraping this site for AI training is prohibited without permission.\n# hello\nUser-agent: *\nAllow: /\n"
     assert robots_notes(robots_txt) == ["Scraping this site for AI training is prohibited without permission."]
     saved_http = HTTP
     ROBOTS.clear()
+    b_robots = ("Content-Signal: search=yes, ai-train=no, ai-input=no\nUser-agent: ClaudeBot\nDisallow: /\n"
+                "User-agent: *\nAllow: /\n")
     HTTP = Http(transport=FakeWeb({"https://a.example/robots.txt": (200, {}, robots_txt),
+                                   "https://b.example/robots.txt": (200, {}, b_robots),
                                    "https://a.example/terms": [(200, {}, "<html><p>Terms one</p></html>"),
                                                                (200, {}, "<html><p>Terms two</p></html>")]}), min_interval=0)
     cmd_policy_refresh(argparse.Namespace(data=str(rf)))
     row = load_registry(rf)["site:a.example"]
     assert row["robots_checked"] == str(today) and len(row["robots_sha256"]) == 64 and len(row["terms_sha256"]) == 64
     assert stale_robots(load_registry(rf), today) == [] and "prohibited without permission" in (rf / "policy_refresh.md").read_text()
+    props = {(r["domain"], r["column"]): r for r in csv.DictReader(open(rf / PROPOSALS_FILE, encoding="utf-8"))}
+    assert props[("a.example", "(row)")]["proposed_value"] == "add a row", props
+    assert props[("b.example", "robots_ai")]["proposed_value"] == "Content-Signal ai-train=no, ai-input=no", props
+    assert props[("b.example", "robots_claude")]["proposed_value"] == "claudebot", props
+    assert props[("b.example", "robots_date")]["proposed_value"] == str(today), props
+    assert props[("b.example", "date_read")]["proposed_value"] == "read again", props
+    assert ("b.example", "robots_reference") not in props, props
+    assert "Proposed changes to the outlet register" in (rf / "policy_refresh.md").read_text()
+    assert hashlib.sha256(POLICY_FILE.read_bytes()).hexdigest() == store_hash, "policy-refresh edited the outlet register"
+    # the same signals move only the date, and signals that are gone clear the columns
+    same = register_proposals({"b.example": "Content-Signal: ai-train=no\n"}, set(), str(today))
+    assert [(r["column"], r["proposed_value"]) for r in same] == [("robots_date", str(today)), ("date_read", "read again")], same
+    gone = register_proposals({"b.example": "User-agent: *\nAllow: /\n"}, set(), str(today))
+    assert {r["column"] for r in gone if r["proposed_value"] == ""} == {"robots_ai", "robots_reference", "robots_date"}, gone
     ROBOTS.clear()
     cmd_policy_refresh(argparse.Namespace(data=str(rf)))
     assert "changed since" in (rf / "policy_refresh.md").read_text()
@@ -8835,6 +8973,8 @@ def _selftest_section_f(tmp: Path) -> None:
     assert HTTP.transport.calls == calls, "policy-audit sent a request"
     au = (rf / "policy_audit.md").read_text()
     assert "| site:a.example | yes |" in au and "| gdelt | yes |" in au and "prohibited without permission" in au, au
+    assert "## Policy files" in au and "references/policy/outlets.csv" in au and "b.example: its terms were read on 2025-11-01" in au, au
+    del _POLICY["b.example"]
     HTTP = saved_http
     ROBOTS.clear()
 
