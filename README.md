@@ -13,7 +13,13 @@ It reads public material only, through the routes each source offers for machine
 | World news | the outlets of the countries you name, from a list of about 170 English-language outlets (GhanaWeb, TV3 News, Punch, The Hindu, ABC Australia and more), plus any site with `--site`, through their public sitemaps and feeds, with no key |
 | Blogs | WordPress.com tag feeds built from the query, and any RSS or Atom feed: personal sites, Substack. Medium is blocked |
 
-Every source needs an approved row in `sources.csv`. `init` writes the file, and `init --approve gdelt,mastodon,bluesky --reviewer NAME` fills in ready-made approvals for those three. Approve the rest by hand after reading each one's terms. `collect --dry-run` lists what would run and which hosts it would contact, without sending anything. A fixed blocked list in the script keeps out Google News, Reuters, AP, the BBC, Al Jazeera, the NYT website and feeds, The Guardian's website, and Threads and Instagram by any route (their APIs included), and keeps Medium, GhanaWeb and MyJoyOnline to headlines.
+Every source needs an approved row in `sources.csv`. `init` writes the file, and `init --approve gdelt,mastodon,bluesky --reviewer NAME` fills in ready-made approvals for those three. Approve the rest by hand after reading each one's terms. An approved row needs:
+
+- `decision` set to `approve`, plus `reviewer` and `date_checked` (YYYY-MM-DD)
+- `basis`: what the approval rests on. `operator` is your own reading of the terms, `ethics` an ethics board's decision, `platform` the platform's written approval and `licence` the rightsholder's. Any basis but `operator` needs `approval_ref` naming it, and restricted sources (Reddit, YouTube, the Guardian, NYT) can't rest on `operator`
+- `purpose` (optional): the steps the approval covers, such as `count, stats, publish`. Blank or `all` covers every step
+
+Each row covers its exact host only, with or without `www.`. A subdomain such as `feeds.npr.org` needs its own approved row. `collect --dry-run` lists what would run and which hosts it would contact, without sending anything. The blocked list in the outlet register keeps out Google News, Reuters, AP, the BBC, Al Jazeera, the NYT website and feeds and The Guardian's website, and keeps Medium, GhanaWeb and MyJoyOnline to headlines. The platform rules in `platforms.json` keep out Threads and Instagram by any route, their APIs included.
 
 Article text from news sites comes through `fetch-text`, only for the sites you approve as `fulltext:<domain>` after reading their terms. The tool checks each page and each redirect against robots.txt (and treats a site whose robots.txt can't be read as closed), checks for paywalls, spaces requests to a site at least 10 seconds apart, and a block stops all requests to that site.
 
@@ -40,9 +46,13 @@ When a source needs a key or login that isn't set, the run skips it and carries 
 - `recheck` before publishing, to drop posts that were deleted since collection
 - `export`, which writes the only folder meant to be shared: the report and aggregate tables with small counts hidden
 - An ethics review recorded at setup (`init --ethics`), and a retention period that every command enforces when it runs. `purge --expired` applies it from a daily scheduled job, so a folder nobody opens is purged too
-- A outlet register for the news outlets, and checks for machine-readable opt-outs (TDMRep, RSL licences, `noai` and `noindex`)
-- One policy file: the outlet register also holds the blocked list, so the two can't disagree
-- `policy-audit`, which lists every source's approval, expiry, retention and hosts without sending a request, and `policy-refresh`, which reads robots.txt and the terms pages again, records their dates and hashes, and proposes changes to the outlet register in `policy_proposals.csv` for you to check
+- An outlet register for the news outlets, and checks for machine-readable opt-outs (TDMRep, RSL licences, `noai` and `noindex`)
+- Three policy files in `references/policy/`, kept apart from the code:
+  - `outlets.csv`, the outlet register: each outlet's terms verdict, AI use, robots.txt notes and the dates they were read, plus the blocked list, so the two can't disagree
+  - `platforms.json`: the rules for each source and platform, such as restricted and closed platforms and the hosts each API may contact
+  - `permissions.csv`: the permission table
+- A permission table with seven steps: `count`, `stats`, `model`, `embed`, `llm` (what Claude reads), `transcribe` and `publish` (the report's source list). For each reason an item can have, such as terms that forbid AI use or unknown AI use, it says whether each step may use the item. `analyze` labels every item with its reasons, and each step checks the label before it runs
+- `policy-audit`, which lists every source's approval, basis, purpose, expiry, retention and hosts without sending a request, and what the permission table denies or holds for review, and `policy-refresh`, which reads robots.txt and the terms pages again, records their dates and hashes, and proposes changes to the outlet register in `policy_proposals.csv` for you to check
 - Provenance on each item (the collector, the approval behind it, when it expires, the publisher and the route), and approvals that expire after a year
 
 ## Install
@@ -152,7 +162,7 @@ Q=(--type hashtag --value BlackLivesMatter --alias "#BLM" --counter "#AllLivesMa
 
 python skills/titus-scraper/scripts/titus_scraper.py init     "${Q[@]}" --platforms bluesky,mastodon,gdelt,sitemaps --site ghanaweb.com \
                                             --approve gdelt,mastodon,bluesky --reviewer "Your Name" --data runs/blm
-# read the terms of sitemaps and of ghanaweb.com, then set decision=approve, reviewer and date_checked on their rows in runs/blm/sources.csv
+# read the terms of sitemaps and of ghanaweb.com, then set decision=approve, basis, reviewer and date_checked on their rows in runs/blm/sources.csv
 python skills/titus-scraper/scripts/titus_scraper.py collect  "${Q[@]}" --platforms bluesky,mastodon,gdelt,sitemaps --site ghanaweb.com \
                                             --since 2026-05-01 --until 2026-11-01 --data runs/blm --dry-run   # what would run
 python skills/titus-scraper/scripts/titus_scraper.py collect  "${Q[@]}" --platforms bluesky,mastodon,gdelt,sitemaps --site ghanaweb.com \
@@ -172,6 +182,10 @@ To compare two topics, run the steps above for each topic in its own folder with
 python skills/titus-scraper/scripts/titus_scraper.py compare --runs runs/blm runs/maga --labels "Black Lives Matter" "Make America Great Again" --data runs/blm-vs-maga
 python skills/titus-scraper/scripts/titus_scraper.py report  --data runs/blm-vs-maga --blog runs/blm-vs-maga/outputs/blog.md
 ```
+
+### Upgrading to 2.7.0
+
+Run folders made with an older version have no `basis` column in `sources.csv`, so their approvals stop counting. Run `init` on the folder again with the same options. It adds the `basis` and `purpose` columns and keeps every decision. Then fill in `basis` for each approved row. `policy-audit --data FOLDER` lists each row that still needs one.
 
 With Claude, the skill writes `blog.md` itself after reading the material. Without Claude, write it yourself from `reading_packet.md`, `audit.md` and `summary.json`. [SKILL.md](skills/titus-scraper/SKILL.md) describes the newsroom approach the skill follows.
 
@@ -197,6 +211,8 @@ Set these as environment variables for the sources you use: `BSKY_HANDLE` and `B
 
 Read [references/ethics.md](skills/titus-scraper/references/ethics.md) before publishing. In short: lead with aggregates, name and quote public figures and organisations but not ordinary users, never publish the raw dataset, honour deletion requests with `purge`, run `recheck` before publishing, share only the `public/` folder that `export` writes, and follow each source's terms. YouTube items are deleted automatically 30 days after collection, and Guardian items after 24 hours. Display names of social accounts aren't stored by default, and `report` stops when the blog post names an account that isn't recorded as a public figure. Platform rules change often, so check each source's terms before each study and record the check in `sources.csv`.
 
+**Your responsibility as a user.** Sites marked as allowed in the outlet register were allowed on the release date of this version, based on their terms and robots.txt on the date each row shows. Terms, robots.txt files and AI-use rules change. Before you collect from a site, confirm that it still allows automated collection. If it doesn't, get written permission from the site or the rightsholder first. The author of this skill takes no responsibility for collection from sites that don't allow it, or for any other misuse of the tool.
+
 ## Repository layout
 
 ```
@@ -212,7 +228,8 @@ titus-scraper/
 │   ├── scripts/
 │   │   └── titus_scraper.py   the tool, one Python file
 │   └── references/            protocol, sources, methods, validation, ethics
-├── tests/                     metadata, plugin file and outlet register checks, and the offline self-test
+│       └── policy/            outlets.csv, platforms.json and permissions.csv
+├── tests/                     metadata, plugin file and policy file checks, and the offline self-test
 ├── .github/workflows/         tests on every push and pull request, and the release zip
 ├── requirements.txt           Python packages for pip
 ├── environment.yml            the same packages for conda
