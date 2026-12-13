@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 2.6.0 (13 December 2026)
+
+This release moves the tool's policy out of the script into two files in `references/policy/`: `outlets.csv` for outlets and sites, and `platforms.json` for sources and platforms. What gets collected and held is the same as in 2.5.2. If you kept a copy of `references/terms_register.csv` or edited it, move your changes into `references/policy/outlets.csv`.
 
 - The outlet register moved to `references/policy/outlets.csv` (it was `references/terms_register.csv`) and now holds every fact about outlets and sites. Two tables came out of the script and into it: the built-in outlet list, as a `builtin_order` column, and what each site's robots.txt said about AI use, as the `robots_ai`, `robots_claude`, `robots_reference` and `robots_date` columns. The script checks the new columns when it starts, like the others. Nothing about what gets collected or held changed: a parity test checked every site's answers against those of 2.5.2 while the move was under way.
 - The platform rules moved out of the script into `references/policy/platforms.json`: the restricted and closed platforms, the preset approvals, each source's API hosts, docs, terms page and notes, each platform's register domain, and the outlet feeds. The script checks the file against its schema when it starts. If it can't be read, every request is refused and nothing is approved. The parity test covered these tables too, in their order.
